@@ -459,9 +459,3 @@ if (!Object.hasOwn(commands, command)) {
   process.exit(command === undefined ? 0 : 2)
 }
 await commands[command](arg)
-
-if (!Object.hasOwn(commands, command)) {
-  say('usage: node scripts/release.mjs <token|preflight|ci|skipped|tag|npm|verify|index> [version]')
-  process.exit(command === undefined ? 0 : 2)
-}
-await commands[command](arg)

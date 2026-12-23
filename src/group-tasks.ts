@@ -234,6 +234,59 @@ function normalizeTaskId(raw: unknown): string {
   return normalized
 }
 
+/**
+ * Guard single-prerequisite `blockedOn` chains against self-dependency and cycles (D189).
+ * Matches the exact ID/title lookup semantics of `resolveTaskPrerequisite` in `task-handoff-target.ts`.
+ */
+function assertNoPrerequisiteCycle(
+  taskId: string,
+  taskTitle: string,
+  blockedOn: string | undefined,
+  allTasks: readonly GroupTaskRecord[],
+  peers: readonly GroupPeerSnapshot[],
+): void {
+  const raw = blockedOn?.trim()
+  if (raw === undefined || raw === '') return
+  const lower = raw.toLowerCase()
+  const activeTasks = allTasks.filter(t => t.deletedAt === undefined)
+
+  if (lower === taskId.toLowerCase()) {
+    throw new MainContextArgError(`task ${taskId} cannot depend on itself via blockedOn`)
+  }
+  const matchesPeer = peers.some(p => p.chatId === raw || p.name.trim().toLowerCase() === lower)
+  if (matchesPeer && !/^T-\d+$/i.test(raw)) {
+    return
+  }
+  if (lower === taskTitle.trim().toLowerCase()) {
+    throw new MainContextArgError(`task ${taskId} cannot depend on itself via blockedOn`)
+  }
+
+  const findTarget = (ref: string, excludeId: string): GroupTaskRecord | undefined => {
+    const refLower = ref.trim().toLowerCase()
+    if (refLower === '') return undefined
+    return activeTasks.find(t => t.id !== excludeId && t.id.toLowerCase() === refLower)
+      ?? activeTasks.find(t => t.id !== excludeId && t.title.trim().toLowerCase() === refLower)
+  }
+
+  let cur = findTarget(raw, taskId)
+  if (cur === undefined) return
+  const chain: string[] = [taskId, cur.id]
+  const visited = new Set<string>([taskId, cur.id])
+  while (cur.status === 'blocked' && cur.blockedOn !== undefined && cur.blockedOn.trim() !== '') {
+    const nextRef = cur.blockedOn.trim()
+    const nextLower = nextRef.toLowerCase()
+    if (nextLower === taskId.toLowerCase() || nextLower === taskTitle.trim().toLowerCase()) {
+      chain.push(taskId)
+      throw new MainContextArgError(`circular task prerequisite detected via blockedOn (${chain.join(' -> ')})`)
+    }
+    const next = findTarget(nextRef, cur.id)
+    if (next === undefined || visited.has(next.id)) break
+    visited.add(next.id)
+    chain.push(next.id)
+    cur = next
+  }
+}
+
 function urgencyRank(status: GroupTaskStatus): number {
   switch (status) {
     case 'blocked': return 0
@@ -701,6 +754,9 @@ export class GroupTaskStore {
 
     const now = Date.now()
     const id = `T-${file.nextNumber}`
+    if (status === 'blocked') {
+      assertNoPrerequisiteCycle(id, input.title, input.blockedOn, file.tasks, peers)
+    }
     const task: GroupTaskRecord = {
       id,
       title: input.title,
@@ -806,6 +862,7 @@ export class GroupTaskStore {
       if (blockedReason === undefined || blockedReason.trim() === '') {
         throw new MainContextArgError('status "blocked" requires a non-empty blockedReason explaining what is blocking progress')
       }
+      assertNoPrerequisiteCycle(existing.id, input.title ?? existing.title, blockedOn, file.tasks, peers)
     } else {
       // Leaving blocked clears blocker fields cleanly.
       blockedReason = undefined

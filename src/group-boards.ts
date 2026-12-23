@@ -729,18 +729,41 @@ export class GroupBoardStore {
   }
 }
 
+/** Host-computed room progress snapshot for board freshness reporting (`list_boards` / `read_board`, D189). */
+export interface GroupBoardFreshnessContext {
+  readonly roomLatestSeq: number
+  /** Persisted human `kind: 'post'` sequence numbers in the room log (excludes bot replies & system traces). */
+  readonly userPostSeqs: readonly number[]
+}
+
+function countUserPostsSince(
+  sourcePostSeq: number | undefined,
+  freshness?: GroupBoardFreshnessContext,
+): number | undefined {
+  if (freshness === undefined || sourcePostSeq === undefined || sourcePostSeq <= 0) return undefined
+  let count = 0
+  for (const seq of freshness.userPostSeqs) {
+    if (seq > sourcePostSeq) count += 1
+  }
+  return count
+}
+
 /** Format `list_boards` response inside a random nonce-fenced JSON block. */
 export function formatListBoards(
   group: { readonly groupId: string; readonly groupName: string },
   callerChatId: string,
   boards: readonly GroupBoardRecord[],
+  freshness?: GroupBoardFreshnessContext,
 ): string {
   return renderNonceFencedJson('group-boards-list', 'dsh-group-boards', 'untrusted-board-data', {
     notice: GROUP_BOARD_DATA_NOTICE,
     group: { id: group.groupId, name: group.groupName },
     self_chat_id: callerChatId,
+    ...(freshness === undefined ? {} : { room_latest_seq: freshness.roomLatestSeq }),
     boards: boards.map(b => {
       const { current, done, pitfalls } = partitionBoardEntries(b.entries)
+      const effectiveSourceSeq = current?.sourcePostSeq ?? b.sourcePostSeq
+      const postsSince = countUserPostsSince(effectiveSourceSeq, freshness)
       return {
         owner: b.authorName,
         chat_id: b.chatId,
@@ -752,6 +775,8 @@ export function formatListBoards(
         pitfall_count: pitfalls.length,
         ...(current !== undefined ? { current_preview: compressBoardEntryToFirstSentence(current.text, 96) } : {}),
         ...(b.updatedAt === undefined ? {} : { updated_at: b.updatedAt }),
+        ...(effectiveSourceSeq === undefined ? {} : { source_post_seq: effectiveSourceSeq }),
+        ...(postsSince === undefined ? {} : { user_posts_since_update: postsSince }),
       }
     }),
   })
@@ -766,16 +791,35 @@ export function formatReadBoard(
   group: { readonly groupId: string; readonly groupName: string },
   callerChatId: string,
   board: GroupBoardRecord,
+  freshness?: GroupBoardFreshnessContext,
 ): string {
   const nonce = generateFenceNonce()
   const { current, done, pitfalls } = partitionBoardEntries(board.entries)
-  let currentObj = current === undefined ? null : { id: current.id, at: current.at, text: current.text }
+  const currentSourceSeq = current?.sourcePostSeq ?? board.sourcePostSeq
+  const currentPostsSince = countUserPostsSince(currentSourceSeq, freshness)
+  const boardPostsSince = countUserPostsSince(board.sourcePostSeq, freshness)
+  type CurrentEntryWire = {
+    readonly id: string
+    readonly at: number
+    readonly text: string
+    readonly source_post_seq?: number
+    readonly user_posts_since_update?: number
+  }
+  let currentObj: CurrentEntryWire | null = current === undefined
+    ? null
+    : {
+        id: current.id,
+        at: current.at,
+        text: current.text,
+        ...(currentSourceSeq === undefined ? {} : { source_post_seq: currentSourceSeq }),
+        ...(currentPostsSince === undefined ? {} : { user_posts_since_update: currentPostsSince }),
+      }
   const keptDone = done.map(e => ({ id: e.id, at: e.at, text: e.text }))
   const keptPitfalls = pitfalls.map(e => ({ id: e.id, at: e.at, text: e.text }))
   let truncated = false
 
   const build = (
-    cur: { readonly id: string; readonly at: number; readonly text: string } | null,
+    cur: CurrentEntryWire | null,
     doneList: readonly { readonly id: string; readonly at: number; readonly text: string }[],
     pitfallList: readonly { readonly id: string; readonly at: number; readonly text: string }[],
     isTruncated: boolean,
@@ -789,6 +833,7 @@ export function formatReadBoard(
         total_pitfalls: pitfalls.length,
         returned_pitfalls: pitfallList.length,
         truncated: isTruncated,
+        ...(freshness === undefined ? {} : { room_latest_seq: freshness.roomLatestSeq }),
       },
       board: {
         owner: board.authorName,
@@ -798,6 +843,7 @@ export function formatReadBoard(
         bytes: board.bytes,
         ...(board.updatedAt === undefined ? {} : { updated_at: board.updatedAt }),
         ...(board.sourcePostSeq === undefined ? {} : { source_post_seq: board.sourcePostSeq }),
+        ...(boardPostsSince === undefined ? {} : { user_posts_since_update: boardPostsSince }),
         current: cur,
         done: doneList,
         pitfalls: pitfallList,

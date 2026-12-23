@@ -72,6 +72,9 @@ import {
   buildGroupRulesFallbackResource,
   buildGroupTrustedSummary,
   buildGroupTurnHeaderResource,
+  appendPinnedGroupRule,
+  assertGroupRulesByteLimit,
+  buildGroupAgreementsResource,
   buildPendingHandoffsUntrustedResource,
   extractUntrustedResourceText,
   formatUserAskQuotePrefix,
@@ -85,6 +88,7 @@ import {
   GROUP_MAX_CONCURRENT_WAKES,
   GROUP_POST_MAX_CHARS,
   GROUP_ROLE_HINT_MAX_CHARS,
+  GROUP_RULES_MAX_BYTES,
   GroupCursorStore,
   GroupRoomLog,
   groupToolNamingForCommand,
@@ -94,6 +98,7 @@ import {
   GroupFileStore,
   GroupImageError,
   GroupImageStore,
+  normalizeGroupRulesText,
   normalizeMultilineText,
   normalizeSingleLineText,
   parseRoomMentions,
@@ -173,6 +178,7 @@ import {
   parseReadBoardArgs,
   parseWriteOwnBoardArgs,
   parseWriteOwnMemoryArgs,
+  type GroupBoardFreshnessContext,
   type GroupBoardRecord,
 } from './group-boards.js'
 import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
@@ -233,6 +239,8 @@ export interface UpdateGroupInput {
   readonly maxAutoHops?: number
   /** Ordered-pair handoff approval policies (`fromBotId -> toBotId`, D132 / D174; owner-editable only). */
   readonly handoffPolicies?: readonly GroupHandoffPolicy[]
+  /** Human-authored group agreements / pinned decisions (<= 2 KiB UTF-8, null/empty clears, D189; owner-editable only). */
+  readonly groupRules?: string | null
 }
 
 /** Structured D31-safe reason why an unmentioned post could not route to the group's Main Bot (D100 A2). */
@@ -1307,6 +1315,14 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
     ? rawMaxHops
     : undefined
   const handoffPolicies = sanitizeGroupHandoffPolicies(rec['handoffPolicies'])
+  const rawGroupRules = typeof rec['groupRules'] === 'string' ? normalizeGroupRulesText(rec['groupRules']) : ''
+  const groupRules = rawGroupRules !== '' && Buffer.byteLength(rawGroupRules, 'utf8') <= GROUP_RULES_MAX_BYTES
+    ? rawGroupRules
+    : undefined
+  const rawGroupRulesAt = rec['groupRulesUpdatedAt']
+  const groupRulesUpdatedAt = typeof rawGroupRulesAt === 'number' && Number.isFinite(rawGroupRulesAt) && rawGroupRulesAt > 0
+    ? rawGroupRulesAt
+    : undefined
   return {
     record: {
       id,
@@ -1316,6 +1332,8 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
       ...(revision === undefined ? {} : { revision }),
       ...(maxAutoHops === undefined ? {} : { maxAutoHops }),
       ...(handoffPolicies === undefined ? {} : { handoffPolicies }),
+      ...(groupRules === undefined ? {} : { groupRules }),
+      ...(groupRulesUpdatedAt === undefined ? {} : { groupRulesUpdatedAt }),
       members,
       createdAt,
       updatedAt,
@@ -1697,6 +1715,7 @@ export class AcpSessionPool {
    * Memory only: after a restart the first turn compares the file version with that chat's last prompt time instead.
    */
   private readonly lastMemoryVersionByChat = new Map<string, number>()
+  private readonly lastGroupRulesVersionByChat = new Map<string, number>()
   /** Active room user post `seq` currently being answered by `chatId` (binds `sourcePostSeq` on MCP writes). */
   private readonly activeRoomPostSeqByChat = new Map<string, number>()
   /** Shared-domain write activities accumulated during the current group turn for `chatId` (attached to `GroupReplyPost`). */
@@ -2871,6 +2890,7 @@ export class AcpSessionPool {
     }
 
     let freshSession = false
+    let rebuiltSession = false
     let freshSessionReason: FreshSessionReason | undefined
     if (existing !== undefined && entry.remoteSessionId !== '') {
       // D119: Even when a warm process is still alive, changing a Bot's launch variant without
@@ -2892,7 +2912,7 @@ export class AcpSessionPool {
       // Claim the open window BEFORE awaiting: a concurrent send on this chat
       // must be rejected above, not leak a second connection.
       const controller = new AbortController()
-      const reconnect = (async (): Promise<FreshSessionReason | undefined> => {
+      const reconnect = (async (): Promise<{ readonly freshSessionReason: FreshSessionReason | undefined; readonly rebuilt: boolean }> => {
         const forceFresh = (this.consecutiveErrorTurns.get(chatId) ?? 0) >= CONSECUTIVE_ERROR_FRESH_SESSION_THRESHOLD
         const opened = await this.reopen(entry, windowSignal(controller, signal), forceFresh)
         if (this.disposed) await this.discard(opened.conn, 'acp-resume: pool already disposed')
@@ -2916,6 +2936,8 @@ export class AcpSessionPool {
             throw error
           }
           this.sessionTitles.delete(chatId)
+          this.lastMemoryVersionByChat.delete(chatId)
+          this.lastGroupRulesVersionByChat.delete(chatId)
         } else if (opened.freshSessionReason !== undefined) {
           const freshAt = Date.now()
           try {
@@ -2929,6 +2951,8 @@ export class AcpSessionPool {
           this.latestUsageByChat.delete(chatId)
           this.lastSettledUsageByChat.delete(chatId)
           this.lastCompactedAtByChat.delete(chatId)
+          this.lastMemoryVersionByChat.delete(chatId)
+          this.lastGroupRulesVersionByChat.delete(chatId)
           this.logEntry(chatId, {
             kind: 'event',
             event: opened.freshSessionReason === 'load-rejected' ? 'session-lost' : 'session-reset-after-errors',
@@ -2937,12 +2961,14 @@ export class AcpSessionPool {
           })
         }
         this.track(chatId, opened.conn, this.botOverrideFor(entry.botId, this.backendName(entry)))
-        return opened.freshSessionReason
+        return { freshSessionReason: opened.freshSessionReason, rebuilt: opened.rebuilt === true }
       })()
       this.starting.set(chatId, { promise: reconnect, controller })
       try {
-        freshSessionReason = await reconnect
+        const openedResult = await reconnect
+        freshSessionReason = openedResult.freshSessionReason
         freshSession = freshSessionReason !== undefined
+        rebuiltSession = openedResult.rebuilt
       } catch (error: unknown) {
         // A teardown-aborted window reports the teardown, not the startup race's abort text.
         this.assertLive()
@@ -3007,8 +3033,10 @@ export class AcpSessionPool {
     chat.timeline = timeline
     try { hooks.onTurnStarted?.() } catch { /* an observer cannot break the send */ }
     const promptBlocks: AcpContentBlock[] = []
+    const isNewRemoteSession = freshSession || rebuiltSession
+    const hasPriorTurn = !isNewRemoteSession && ((entry.turnCount ?? 0) > 0 || this.turnLog.read(chatId).some(e => e.kind === 'turn'))
+    let pendingDeliveredMemoryVersion: number | undefined
     if (entry.botId !== undefined) {
-      const hasPriorTurn = !freshSession && ((entry.turnCount ?? 0) > 0 || this.turnLog.read(chatId).some(e => e.kind === 'turn'))
       const memVersion = this.botMemory.versionOf(entry.botId)
       const prevVersion = this.lastMemoryVersionByChat.get(chatId)
       // Versions are epoch-ms (write time, or file mtime after a restart), so with no in-memory record yet
@@ -3027,28 +3055,51 @@ export class AcpSessionPool {
           }))
         }
       }
-      this.lastMemoryVersionByChat.set(chatId, memVersion)
+      pendingDeliveredMemoryVersion = memVersion
     }
+    let pendingDeliveredGroupRulesVersion: number | undefined
     if (hooks.groupId !== undefined) {
       const rulesUri = `dsh://group/${hooks.groupId}/rules`
       const alreadyHasRules = (hooks.contextResources ?? []).some(
         b => b.type === 'resource' && 'uri' in b.resource && b.resource.uri === rulesUri,
       )
-      if (!alreadyHasRules) {
-        const group = this.registry.getGroup(hooks.groupId)
-        if (group !== undefined) {
-          const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, hooks.groupId)
-          const fallbackRules = this.maybeGroupRulesFallbackResource(
-            group,
-            entry,
-            this.buildGroupPeers(group),
-            hasGroupMcp,
-            this.groupTasks.summarizePulse(group.id, chatId),
-          )
-          if (fallbackRules !== undefined) {
-            promptBlocks.push(fallbackRules)
+      const group = this.registry.getGroup(hooks.groupId)
+      if (!alreadyHasRules && group !== undefined) {
+        const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, hooks.groupId)
+        const fallbackRules = this.maybeGroupRulesFallbackResource(
+          group,
+          entry,
+          this.buildGroupPeers(group),
+          hasGroupMcp,
+          this.groupTasks.summarizePulse(group.id, chatId),
+        )
+        if (fallbackRules !== undefined) {
+          promptBlocks.push(fallbackRules)
+        }
+      }
+      // D189 + D190 M1: Inject human-authored read-only Group Agreements (`dsh://group/<id>/agreements`):
+      // - Whenever this process has no delivery record for `chatId` and the group has agreements (covers new
+      //   members, standalone chats taken over into the group, reset/rebuilt sessions, and post-restart recovery),
+      // - Whenever agreements changed or were cleared since the last successful delivery (or post-restart clear
+      //   newer than `lastPromptAt`).
+      // Delivery is committed ONLY after this turn settles cleanly (`stopReason === 'completed'`).
+      if (group !== undefined) {
+        const rulesVersion = group.groupRulesUpdatedAt ?? (group.groupRules !== undefined ? group.updatedAt : 0)
+        const prevRulesVersion = this.lastGroupRulesVersionByChat.get(chatId)
+        const hasRules = group.groupRules !== undefined
+        const rulesChanged = prevRulesVersion !== undefined
+          ? prevRulesVersion !== rulesVersion
+          : (hasRules || (hasPriorTurn && rulesVersion > 0 && rulesVersion > this.lastPromptAt(chatId, entry)))
+        const shouldInjectAgreements = (!hasPriorTurn && hasRules) || rulesChanged
+        if (shouldInjectAgreements) {
+          const agreementsBlock = buildGroupAgreementsResource(group, {
+            cleared: !hasRules && rulesChanged,
+          })
+          if (agreementsBlock !== undefined) {
+            promptBlocks.push(agreementsBlock)
           }
         }
+        pendingDeliveredGroupRulesVersion = rulesVersion
       }
     }
     if (hooks.contextResources !== undefined && hooks.contextResources.length > 0) {
@@ -3095,6 +3146,16 @@ export class AcpSessionPool {
       const structured = timeline.snapshot()
       if (turn.stopReason === 'completed') {
         chat.hasBackgroundWorkFlag = detectUnsettledBackgroundWork(structured.blocks)
+        if (pendingDeliveredMemoryVersion !== undefined) {
+          // Only advance memory version if it was not already moved forward during this turn (e.g. `write_own_memory`).
+          const curRecorded = this.lastMemoryVersionByChat.get(chatId)
+          if (curRecorded === undefined || curRecorded < pendingDeliveredMemoryVersion) {
+            this.lastMemoryVersionByChat.set(chatId, pendingDeliveredMemoryVersion)
+          }
+        }
+        if (pendingDeliveredGroupRulesVersion !== undefined) {
+          this.lastGroupRulesVersionByChat.set(chatId, pendingDeliveredGroupRulesVersion)
+        }
       }
       const prevSettledUsage = freshSession ? undefined : this.lastSettledUsageFor(chatId)
       const toolCallCount = structured.blocks.filter(b => b.kind === 'tool').length
@@ -3759,6 +3820,7 @@ export class AcpSessionPool {
     this.lastCompactedAtByChat.delete(chatId)
     this.turnLog.remove(chatId)
     this.lastMemoryVersionByChat.delete(chatId)
+    this.lastGroupRulesVersionByChat.delete(chatId)
     this.activeRoomPostSeqByChat.delete(chatId)
     this.turnActivitiesByChat.delete(chatId)
     this.turnProposedHandoffsByChat.delete(chatId)
@@ -4513,6 +4575,33 @@ export class AcpSessionPool {
       }
       handoffPolicies = nextPolicies.length > 0 ? nextPolicies : undefined
     }
+    let groupRules = existing.groupRules
+    let groupRulesUpdatedAt = existing.groupRulesUpdatedAt
+    const bumpGroupRulesVersion = (): number => Math.max(Date.now(), (existing.groupRulesUpdatedAt ?? 0) + 1)
+    if (patch.groupRules !== undefined) {
+      if (patch.groupRules === null) {
+        if (existing.groupRules !== undefined) {
+          groupRules = undefined
+          groupRulesUpdatedAt = bumpGroupRulesVersion()
+        }
+      } else if (typeof patch.groupRules === 'string') {
+        const normalizedRules = normalizeGroupRulesText(patch.groupRules)
+        if (normalizedRules === '') {
+          if (existing.groupRules !== undefined) {
+            groupRules = undefined
+            groupRulesUpdatedAt = bumpGroupRulesVersion()
+          }
+        } else {
+          assertGroupRulesByteLimit(normalizedRules)
+          if (normalizedRules !== existing.groupRules) {
+            groupRules = normalizedRules
+            groupRulesUpdatedAt = bumpGroupRulesVersion()
+          }
+        }
+      } else {
+        throw new Error('acp-resume: groupRules must be a string or null')
+      }
+    }
     const hostChanged = hostChatId !== existing.hostChatId
     const nextRevision = hostChanged ? (existing.revision ?? 0) + 1 : existing.revision
     const updated: GroupRecord = {
@@ -4522,16 +4611,35 @@ export class AcpSessionPool {
       ...(hostChatId === undefined ? {} : { hostChatId }),
       ...(groupMaxAutoHops === undefined ? {} : { maxAutoHops: groupMaxAutoHops }),
       ...(handoffPolicies === undefined ? {} : { handoffPolicies }),
+      ...(groupRules === undefined ? {} : { groupRules }),
+      ...(groupRulesUpdatedAt === undefined ? {} : { groupRulesUpdatedAt }),
       ...(nextRevision === undefined ? {} : { revision: nextRevision }),
       updatedAt: Date.now(),
     }
     if (defaultCwd === undefined) delete (updated as { defaultCwd?: string }).defaultCwd
     if (handoffPolicies === undefined) delete (updated as { handoffPolicies?: readonly GroupHandoffPolicy[] }).handoffPolicies
+    if (groupRules === undefined) delete (updated as { groupRules?: string }).groupRules
     this.registry.upsertGroup(updated)
     if (name !== existing.name) {
       this.refreshGroupMembersContext(updated.members.map(m => m.chatId))
     }
     return updated
+  }
+
+  /**
+   * Append one human message / ask_user answer to a Group's read-only agreements (`groupRules`, D189).
+   * Idempotent for duplicate lines, enforces 2 KiB UTF-8 limit, and NEVER wakes any Bot.
+   */
+  pinGroupRule(groupId: string, rawText: string): GroupRecord {
+    this.assertLive()
+    const existing = this.registry.getGroup(groupId)
+    if (existing === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    if (typeof rawText !== 'string') {
+      throw new Error('acp-resume: pinned group rule text must be a string')
+    }
+    const { nextRules, changed } = appendPinnedGroupRule(existing.groupRules, rawText)
+    if (!changed) return existing
+    return this.updateGroup(groupId, { groupRules: nextRules })
   }
 
   /** Add an ownerless standalone direct chat to a Group and refresh every member's protocol context. */
@@ -9637,6 +9745,7 @@ export class AcpSessionPool {
     readonly hopCount: number
     readonly visitedChatIds: ReadonlySet<string>
     readonly autoEdgeCounts: ReadonlyMap<string, number>
+    readonly autoPathChatIds: readonly string[]
   } {
     const entries = this.groupLog.read(groupId)
     const entryBySeq = new Map<number, GroupRoomEntry>()
@@ -9658,6 +9767,7 @@ export class AcpSessionPool {
       autoEdgeCounts.set(key, (autoEdgeCounts.get(key) ?? 0) + 1)
     }
     let hopCount = 0
+    const autoPathChatIds: string[] = []
 
     // 1. Walk backwards ONLY across consecutive `by === 'policy'` edges; stop immediately at any human checkpoint
     //    (plain human post or `by === 'user'` approval, including legacy logs carrying `hops` on `by: 'user'`).
@@ -9672,17 +9782,28 @@ export class AcpSessionPool {
       let cursorHandoff: GroupHandoffMeta | undefined = triggerHandoff
       let walkedAutoHops = 0
       const walkedSeqs = new Set<number>()
+      const walkedEdges: { readonly from?: string; readonly to: string }[] = []
       while (cursorHandoff !== undefined && cursorHandoff.by === 'policy' && walkedAutoHops < 12) {
         walkedAutoHops += 1
         if (cursorHandoff.fromChatId !== undefined) visited.add(cursorHandoff.fromChatId)
         visited.add(cursorHandoff.targetChatId)
         recordPolicyEdge(cursorHandoff)
+        walkedEdges.push({ from: cursorHandoff.fromChatId, to: cursorHandoff.targetChatId })
         const prevReplySeq = cursorHandoff.sourceReplySeq
         if (prevReplySeq === undefined || walkedSeqs.has(prevReplySeq)) break
         walkedSeqs.add(prevReplySeq)
         const prevReply = replyBySeq.get(prevReplySeq)
         if (prevReply === undefined) break
         cursorHandoff = prevReply.handoff
+      }
+      for (let i = walkedEdges.length - 1; i >= 0; i -= 1) {
+        const edge = walkedEdges[i]!
+        if (edge.from !== undefined && edge.from !== '' && autoPathChatIds[autoPathChatIds.length - 1] !== edge.from) {
+          autoPathChatIds.push(edge.from)
+        }
+        if (edge.to !== '' && autoPathChatIds[autoPathChatIds.length - 1] !== edge.to) {
+          autoPathChatIds.push(edge.to)
+        }
       }
       // Preserve persisted `triggerHandoff.hops` if larger (e.g., older replies trimmed past 500-entry log cap).
       const persistedPolicyHops = triggerHandoff.hops !== undefined && triggerHandoff.hops > 0 ? triggerHandoff.hops : 0
@@ -9723,7 +9844,7 @@ export class AcpSessionPool {
         }
       }
     }
-    return { hopCount, visitedChatIds: visited, autoEdgeCounts }
+    return { hopCount, visitedChatIds: visited, autoEdgeCounts, autoPathChatIds }
   }
 
   /** Evaluate all structured `propose_handoff` proposals created during a settled (`completed`) turn (D174 / 2.3.2). */
@@ -9787,10 +9908,31 @@ export class AcpSessionPool {
       },
     )
     if (!decision.allowed) {
+      let autoLoopPath: readonly string[] | undefined
+      if (decision.reason === 'loop-detected' && chainCtx.autoPathChatIds.length >= 2) {
+        const cycleStart = chainCtx.autoPathChatIds.lastIndexOf(handoff.targetChatId)
+        if (cycleStart >= 0) {
+          const peerNameByChatId = new Map(this.buildGroupPeers(group).map(p => [p.chatId, p.name]))
+          const nameOf = (chatId: string): string => {
+            const peerName = peerNameByChatId.get(chatId)
+            if (peerName !== undefined && peerName !== '') return peerName
+            const reg = this.registry.get(chatId)
+            const bot = reg?.botId !== undefined ? this.registry.getBot(reg.botId) : undefined
+            return bot?.name ?? reg?.label ?? chatId
+          }
+          const cycleIds = [...chainCtx.autoPathChatIds.slice(cycleStart), handoff.targetChatId]
+          if (cycleIds.length >= 2) {
+            autoLoopPath = cycleIds.slice(0, 16).map(nameOf)
+          }
+        }
+      }
+      const sameLoopPath = (handoff.autoLoopPath?.length ?? 0) === (autoLoopPath?.length ?? 0)
+        && (autoLoopPath ?? []).every((name, idx) => handoff.autoLoopPath?.[idx] === name)
       if (
         handoff.autoReason !== decision.reason
         || handoff.hopCount !== effectiveHopCount
         || handoff.autoMaxHops !== decision.maxAutoHops
+        || !sameLoopPath
       ) {
         this.appendGroupHandoffSafe(group.id, {
           kind: 'handoff',
@@ -9800,6 +9942,7 @@ export class AcpSessionPool {
           hopCount: effectiveHopCount,
           autoReason: decision.reason,
           ...(decision.maxAutoHops === undefined ? {} : { autoMaxHops: decision.maxAutoHops }),
+          ...(autoLoopPath === undefined ? {} : { autoLoopPath }),
         })
       }
       return false
@@ -10172,7 +10315,12 @@ export class AcpSessionPool {
         if (toolName === 'list_boards') {
           parseListBoardsArgs(rawArgs)
           const boards = this.groupBoards.list(group.id, peers)
-          return { text: formatListBoards(groupMeta, callerChatId, boards) }
+          const roomEntries = this.groupLog.read(group.id)
+          const freshness: GroupBoardFreshnessContext = {
+            roomLatestSeq: roomEntries.length > 0 ? roomEntries[roomEntries.length - 1]!.seq : 0,
+            userPostSeqs: roomEntries.filter(e => e.kind === 'post').map(e => e.seq),
+          }
+          return { text: formatListBoards(groupMeta, callerChatId, boards, freshness) }
         }
         if (toolName === 'read_board') {
           const { bot: targetRef } = parseReadBoardArgs(rawArgs)
@@ -10184,7 +10332,12 @@ export class AcpSessionPool {
             return { text: 'Requested board owner is not a member of your current group.', isError: true }
           }
           const board = this.groupBoards.read(group.id, targetPeer.chatId, targetPeer.name, targetPeer.botId)
-          return { text: formatReadBoard(groupMeta, callerChatId, board) }
+          const roomEntries = this.groupLog.read(group.id)
+          const freshness: GroupBoardFreshnessContext = {
+            roomLatestSeq: roomEntries.length > 0 ? roomEntries[roomEntries.length - 1]!.seq : 0,
+            userPostSeqs: roomEntries.filter(e => e.kind === 'post').map(e => e.seq),
+          }
+          return { text: formatReadBoard(groupMeta, callerChatId, board, freshness) }
         }
         if (toolName === 'write_own_board') {
           // Strict owner-only tiered board write (D108): rejects target/content params & process logs; auto-demotes previous current to done.
@@ -11534,6 +11687,8 @@ export class AcpSessionPool {
     this.lastSettledUsageByChat.delete(chatId)
     this.lastCompactedAtByChat.delete(chatId)
     this.consecutiveErrorTurns.delete(chatId)
+    this.lastMemoryVersionByChat.delete(chatId)
+    this.lastGroupRulesVersionByChat.delete(chatId)
     this.logEntry(chatId, {
       kind: 'event',
       event: 'session-lost',

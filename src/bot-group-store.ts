@@ -251,6 +251,9 @@ export const GROUP_MAX_AUTO_HOPS_MIN = 1
 export const GROUP_MAX_AUTO_HOPS_MAX = 6
 export const GROUP_MAX_AUTO_HOPS_DEFAULT = 3
 
+/** Maximum UTF-8 byte size for human-authored read-only group agreements (`GroupRecord.groupRules`, D189). */
+export const GROUP_RULES_MAX_BYTES = 2 * 1024
+
 /** Persistent Group record stored in `registry.json` (`groups` optional section, D6/D100). */
 export interface GroupRecord {
   readonly id: string
@@ -264,6 +267,10 @@ export interface GroupRecord {
   readonly maxAutoHops?: number
   /** Reserved per-pair handoff approval policies (D132, D6 optional; defaults to empty `[]`, owner-editable only). */
   readonly handoffPolicies?: readonly GroupHandoffPolicy[]
+  /** Human-authored group agreements / pinned decisions (<= 2 KiB UTF-8, strictly read-only to Bots, D189, D6 additive). */
+  readonly groupRules?: string
+  /** Epoch ms when `groupRules` was last modified or cleared, driving delta re-injection to members (D189, D6 additive). */
+  readonly groupRulesUpdatedAt?: number
   /** Memory-only projected count of currently blocked shared work items (1.9.3; never persisted to registry). */
   readonly blockedTaskCount?: number
   /** Memory-only projected count of currently pending handoff proposals (D116 1.9.10; never persisted to registry). */
@@ -523,6 +530,8 @@ export interface GroupHandoffEvent {
   readonly autoReason?: GroupHandoffPolicyDenyReason
   /** Active hop cap (`maxAutoHops`) when `autoReason === 'max-hops'` so the UI can display exact hop/cap (2.3.2). */
   readonly autoMaxHops?: number
+  /** Ordered display-name cycle path when `autoReason === 'loop-detected'` (e.g. `['A', 'B', 'C', 'A']`, D188). */
+  readonly autoLoopPath?: readonly string[]
   readonly approvedPostSeq?: number
   readonly outcome?: GroupHandoffOutcome
   readonly outcomeReplySeq?: number
@@ -567,6 +576,7 @@ export interface ProjectedGroupHandoff {
   readonly riskFlag?: true
   readonly autoReason?: GroupHandoffPolicyDenyReason
   readonly autoMaxHops?: number
+  readonly autoLoopPath?: readonly string[]
   readonly state: GroupHandoffState
   readonly outcome?: GroupHandoffOutcome
   readonly approvedPostSeq?: number
@@ -1781,6 +1791,102 @@ export function buildGroupRulesFallbackResource(groupId: string, summary: string
   }
 }
 
+/** Normalize human-authored group agreements text (CRLF -> LF, strip control chars, trim, D189). */
+export function normalizeGroupRulesText(raw: string): string {
+  return raw
+    .replace(/\r\n/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .trim()
+}
+
+/** Enforce the 2 KiB UTF-8 ceiling on human-authored `groupRules` (D189). */
+export function assertGroupRulesByteLimit(text: string): void {
+  const bytes = Buffer.byteLength(text, 'utf8')
+  if (bytes > GROUP_RULES_MAX_BYTES) {
+    throw new Error(
+      `acp-resume: group rules (${bytes} bytes) exceed the ${GROUP_RULES_MAX_BYTES}-byte limit; shorten or edit in Group Settings`,
+    )
+  }
+}
+
+/**
+ * Append one pinned human decision/message onto `existing` `groupRules` (D189):
+ * - Strips a leading `↩ 回复你的提问: ...` / `↩ Replying to your question: ...` quote line when an answer body follows.
+ * - Formats as a `- ...` bullet line, deduplicates identical existing entries idempotently, and enforces 2 KiB UTF-8.
+ */
+export function appendPinnedGroupRule(
+  existing: string | undefined,
+  rawText: string,
+): { readonly nextRules: string; readonly changed: boolean } {
+  let cleaned = normalizeGroupRulesText(rawText)
+  // Strip single-line ask_user reply quote prefix when a real answer body follows on subsequent lines.
+  const firstNewline = cleaned.indexOf('\n')
+  if (firstNewline > 0) {
+    const firstLine = cleaned.slice(0, firstNewline).trim()
+    const rest = cleaned.slice(firstNewline + 1).trim()
+    if (
+      rest !== ''
+      && (/^↩\s*(?:回复你的提问|Replying to your question)\s*[:：]/.test(firstLine))
+    ) {
+      cleaned = rest
+    }
+  }
+  const compactLines = cleaned
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l !== '')
+  if (compactLines.length === 0) {
+    throw new Error('acp-resume: pinned group rule text must not be empty')
+  }
+  const canonicalEntry = compactLines.join(' ')
+  const normalizedExisting = existing === undefined ? '' : normalizeGroupRulesText(existing)
+  if (normalizedExisting !== '') {
+    const existingLines = normalizedExisting
+      .split('\n')
+      .map(l => l.trim().replace(/^[-*+]\s+/, '').trim())
+      .filter(l => l !== '')
+    if (existingLines.includes(canonicalEntry)) {
+      return { nextRules: normalizedExisting, changed: false }
+    }
+  }
+  const bullet = `- ${canonicalEntry}`
+  const nextRules = normalizedExisting === '' ? bullet : `${normalizedExisting}\n${bullet}`
+  assertGroupRulesByteLimit(nextRules)
+  return { nextRules, changed: true }
+}
+
+/**
+ * Human-authored group agreements resource (`dsh://group/<id>/agreements`, strictly read-only to Bots, D189).
+ * Distinct from `dsh://group/<id>/rules` (fallback collaboration protocol rules).
+ */
+export function buildGroupAgreementsResource(
+  group: Pick<GroupRecord, 'id' | 'name' | 'groupRules'>,
+  options?: { readonly cleared?: boolean },
+): AcpContentBlock | undefined {
+  const rules = group.groupRules === undefined ? '' : normalizeGroupRulesText(group.groupRules)
+  if (rules !== '') {
+    return {
+      type: 'resource',
+      resource: {
+        uri: `dsh://group/${group.id}/agreements`,
+        mimeType: 'text/plain',
+        text: `Group Agreements & Pinned Decisions (human-authored for group "${group.name}", read-only to all members):\n${rules}`,
+      },
+    }
+  }
+  if (options?.cleared === true) {
+    return {
+      type: 'resource',
+      resource: {
+        uri: `dsh://group/${group.id}/agreements`,
+        mimeType: 'text/plain',
+        text: `Group Agreements & Pinned Decisions for group "${group.name}" have been cleared by the user.`,
+      },
+    }
+  }
+  return undefined
+}
+
 /** One hop inside an untrusted nonce-fenced handoff chain (D116 §3 / §4). */
 export interface GroupHandoffChainStep {
   readonly hop: number
@@ -2790,6 +2896,14 @@ export class GroupRoomLog {
             ...(draft.riskFlag === true ? { riskFlag: true as const } : {}),
             ...(draft.autoReason === undefined ? {} : { autoReason: draft.autoReason }),
             ...(draft.autoMaxHops === undefined ? {} : { autoMaxHops: Math.min(GROUP_MAX_AUTO_HOPS_MAX, Math.max(GROUP_MAX_AUTO_HOPS_MIN, Math.floor(draft.autoMaxHops))) }),
+            ...(() => {
+              if (!Array.isArray(draft.autoLoopPath)) return {}
+              const cleaned = draft.autoLoopPath
+                .filter((s): s is string => typeof s === 'string' && s.trim() !== '')
+                .slice(0, 16)
+                .map(s => clipChars(s.trim(), WORKBENCH_NAME_MAX_CHARS))
+              return cleaned.length >= 2 ? { autoLoopPath: cleaned } : {}
+            })(),
             ...(draft.approvedPostSeq === undefined ? {} : { approvedPostSeq: draft.approvedPostSeq }),
             ...(draft.outcome === undefined ? {} : { outcome: draft.outcome }),
             ...(draft.outcomeReplySeq === undefined ? {} : { outcomeReplySeq: draft.outcomeReplySeq }),
@@ -3659,6 +3773,7 @@ export function projectGroupHandoffs(
     riskFlag?: true
     autoReason?: GroupHandoffPolicyDenyReason
     autoMaxHops?: number
+    autoLoopPath?: readonly string[]
     state: GroupHandoffState
     outcome?: GroupHandoffOutcome
     approvedPostSeq?: number
@@ -3697,6 +3812,7 @@ export function projectGroupHandoffs(
         ...(entry.riskFlag === true ? { riskFlag: true as const } : {}),
         ...(entry.autoReason === undefined ? {} : { autoReason: entry.autoReason }),
         ...(entry.autoMaxHops === undefined ? {} : { autoMaxHops: entry.autoMaxHops }),
+        ...(entry.autoLoopPath === undefined ? {} : { autoLoopPath: entry.autoLoopPath }),
         state: entry.state,
         ...(entry.outcome === undefined ? {} : { outcome: entry.outcome }),
         ...(entry.approvedPostSeq === undefined ? {} : { approvedPostSeq: entry.approvedPostSeq }),
@@ -3738,6 +3854,7 @@ export function projectGroupHandoffs(
       if (entry.riskFlag === true) prev.riskFlag = true
       if (entry.autoReason !== undefined) prev.autoReason = entry.autoReason
       if (entry.autoMaxHops !== undefined) prev.autoMaxHops = entry.autoMaxHops
+      if (entry.autoLoopPath !== undefined && entry.autoLoopPath.length >= 2) prev.autoLoopPath = entry.autoLoopPath
       if (entry.outcome !== undefined) prev.outcome = entry.outcome
       if (entry.approvedPostSeq !== undefined) prev.approvedPostSeq = entry.approvedPostSeq
       if (entry.outcomeReplySeq !== undefined) prev.outcomeReplySeq = entry.outcomeReplySeq
@@ -3776,6 +3893,7 @@ export function projectGroupHandoffs(
       ...(item.riskFlag === true ? { riskFlag: true as const } : {}),
       ...(item.autoReason === undefined ? {} : { autoReason: item.autoReason }),
       ...(item.autoMaxHops === undefined ? {} : { autoMaxHops: item.autoMaxHops }),
+      ...(item.autoLoopPath === undefined ? {} : { autoLoopPath: item.autoLoopPath }),
       state: item.state,
       ...(item.outcome === undefined ? {} : { outcome: item.outcome }),
       ...(item.approvedPostSeq === undefined ? {} : { approvedPostSeq: item.approvedPostSeq }),
@@ -3974,6 +4092,15 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
     const autoMaxHops = typeof raw['autoMaxHops'] === 'number' && Number.isSafeInteger(raw['autoMaxHops']) && raw['autoMaxHops'] >= GROUP_MAX_AUTO_HOPS_MIN && raw['autoMaxHops'] <= GROUP_MAX_AUTO_HOPS_MAX
       ? raw['autoMaxHops']
       : undefined
+    const autoLoopPath = Array.isArray(raw['autoLoopPath'])
+      ? (() => {
+          const cleaned = raw['autoLoopPath']
+            .filter((s): s is string => typeof s === 'string' && s.trim() !== '')
+            .slice(0, 16)
+            .map(s => clipChars(s.trim(), WORKBENCH_NAME_MAX_CHARS))
+          return cleaned.length >= 2 ? cleaned : undefined
+        })()
+      : undefined
     const approvedPostSeq = typeof raw['approvedPostSeq'] === 'number' && Number.isSafeInteger(raw['approvedPostSeq']) && raw['approvedPostSeq'] >= 1
       ? raw['approvedPostSeq']
       : undefined
@@ -4021,6 +4148,7 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(raw['riskFlag'] === true ? { riskFlag: true as const } : {}),
       ...(autoReason === undefined ? {} : { autoReason }),
       ...(autoMaxHops === undefined ? {} : { autoMaxHops }),
+      ...(autoLoopPath === undefined ? {} : { autoLoopPath }),
       ...(approvedPostSeq === undefined ? {} : { approvedPostSeq }),
       ...(outcome === undefined ? {} : { outcome }),
       ...(outcomeReplySeq === undefined ? {} : { outcomeReplySeq }),

@@ -207,7 +207,8 @@ export interface MainMonitorWorkbenchActions {
   /** Promote an existing 1.x / quick-direct chat IN PLACE to a persistent Bot (D178 / D164 revision). */
   readonly promoteChat?: (chatId: string, input: import('./face.ts').PanelPromoteChatInput) => Promise<import('./face.ts').PanelPromoteChatResult>
   readonly createGroup?: (input: { readonly name: string; readonly defaultCwd?: string; readonly hostChatId?: string; readonly members?: readonly { readonly chatId: string; readonly roleHint?: string }[] }) => Promise<PanelGroupRecord>
-  readonly updateGroup?: (groupId: string, patch: { readonly name?: string; readonly defaultCwd?: string | null; readonly hostChatId?: string; readonly maxAutoHops?: number; readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[] }) => Promise<PanelGroupRecord>
+  readonly updateGroup?: (groupId: string, patch: { readonly name?: string; readonly defaultCwd?: string | null; readonly hostChatId?: string; readonly maxAutoHops?: number; readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[]; readonly groupRules?: string | null }) => Promise<PanelGroupRecord>
+  readonly pinGroupRule?: (groupId: string, text: string) => Promise<PanelGroupRecord>
   readonly addGroupMember?: (groupId: string, chatId: string, roleHint?: string) => Promise<PanelGroupRecord>
   /** Multi-group Bot enrollment — forks into a new independent Bot when already in another group (D106). */
   readonly addGroupBot?: (groupId: string, botId: string, roleHint?: string) => Promise<{ readonly group: PanelGroupRecord; readonly chatId: string; readonly forkedBot?: PanelBotProfile }>
@@ -3474,6 +3475,13 @@ function MainMonitorView({
                   await workbench.updateGroup!(groupId, { handoffPolicies })
                   void workbenchState?.refresh()
                   void groupRoomSourceFor?.(groupId).domain?.refresh()
+                }}
+            onPinGroupRule={workbench.pinGroupRule === undefined
+              ? undefined
+              : async (groupId, text) => {
+                  await workbench.pinGroupRule!(groupId, text)
+                  void workbenchState?.refresh()
+                  void groupRoomSourceFor?.(groupId).refresh()
                 }}
             onRefreshGroup={() => { void workbenchState?.refresh() }}
             onOpenChat={chatId => {
