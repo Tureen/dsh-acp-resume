@@ -2561,7 +2561,10 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - **决策**：
   1. **全顶栏 `data-window-drag` 契约**：为 `MainMonitor` 左栏 `railHeader`（工具搜索行 `railToolsRow` 标 `data-window-drag-exclude`）、`GroupRoomView` 群房间与专注直聊 `<header>`（成员头像条 `memberStrip` 标 `data-window-drag-exclude`）、`GroupRoomView` 群已删态与 `MainMonitor` 空态/引导页顶部 44px 拖拽带、以及 `MainMonitor` 挂载的 `ChatDetailBody`（通过显式 `windowDragHeader` prop，不波及 1.x 右侧栏）统一接入 `data-window-drag=""`；两条拉伸分割线标 `data-window-drag-exclude=""` 防止顶边边界误拖窗口。
   2. **三栏统一宽度解算与隐形分割线（`src/client/workbench-panes.tsx`）**：由 `MainMonitor` 单源持有 `leftPanePref` / `rightPanePref` 与 `ResizeObserver` 容器宽度，经纯函数 `resolveWorkbenchPanes` 统一解算三栏——左栏 `200–380px`（默认 `244px`，样式保持 `calc(${leftBaseWidth}px + var(--dsh-frame-leading-clearance, 0px))` 兼容 macOS 折叠侧栏留白）、中栏保护底线 `≥ 360px`、右栏 `240–min(560px, 50%)`（未自定义时保留原响应式 `clamp(288px, 22vw, 400px)`；`< 280px` 自动切紧凑态）；窗口变窄按「保中栏 → 压右栏 → 压左栏」优雅让步但不覆写 `localStorage` 偏好，拉回宽屏自动还原。
-  3. **零常驻把手 + 键盘/双击复位**：两条 8px 隐形 `col-resize` 分割热区居中压在 0.5px 边线上（hover/dragging 轻显 2px 引导线），`setPointerCapture` + `rAF` 节流从当前实测宽度起步防跳变；双击分割线或键盘 `Home` 一键清空偏好复位默认，`ArrowLeft`/`ArrowRight` 支持无障碍微调。
+  3. **零常驻把手 + 键盘/双击复位**：两条 8px 隐形 `col-resize` 分割热区居中压在 0.5px 边线上（hover/dragging 轻显 2px 引导线），`setPointerCapture` + `rAF` 节流从当前解算宽度起步防跳变；双击分割线或键盘 `Home` 一键清空偏好复位默认，`ArrowLeft`/`ArrowRight` 支持无障碍微调。
+- **D196 复验修订（2026-12-23，2.3.5）**：
+  - **L1（单击分割线零位移不改宽、不落盘）**：左栏 `styles.rail` 补 `boxSizing: 'border-box'` 且左/右起拖宽度均直接取已解算的 `paneLayout` 宽度（不再用外框 `getBoundingClientRect` 避免 0.5px 边线进位 `+1px`）；`PaneResizeHandle` 新增 `moved` 标志，水平位移为 0 的纯单击不触发 `onDragMove` / `onDragEnd`、绝不把右栏自适应宽度冻成固定值或写 `localStorage`。
+  - **L2（左分割线后置于 `detailPane` 消除顶栏右半 4px 拖窗覆盖）**：对齐 DSH `AppFrame.tsx`，将左分割线通过 `overlayLeft` 挂载在 `MainMonitor` 根容器内 `detailPane` 之后（DOM 顺序晚于左右两栏顶栏），保证 Electron/Blink 按文档序合成 `-webkit-app-region` 时整条 8px × 全高分割热区均为 `no-drag`（零拖窗误触）；移除外层容器重复的 `data-window-drag-exclude`。
 
 ### D192 · 「换新会话」按 Bot 当前后端重绑；后端名纳入会话身份（2026-12-23，2.3.3）
 - **问题**：会话 `entry.backend` 在建会话时冻结。在 Bot 设置里换后端（如 `agy` → 带 `GITHUB_TOKEN` 的 `agy-release`）只改 `BotProfile.backend`；`resetChatSession` 用会话的 `backend` 解析 spawn spec，新会话仍跑旧后端、拿不到新后端块的 `env`。两个后端命令/参数相同只差 `env` 时，`assertSameAgent` 也放行——切换后未换新会话直接发送会**静默用旧环境**继续。

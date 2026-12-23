@@ -189,15 +189,17 @@ export function maxRightPaneWidthForViewport(
 export interface PaneResizeHandleProps {
   readonly side: 'left' | 'right'
   readonly label: string
+  /** Optional CSS `left` offset when mounted as a post-column overlay inside a `position: relative` frame (ensures DOM order beats adjacent `data-window-drag` headers, D196 L2). */
+  readonly overlayLeft?: string
   /** Current width in px reported for ARIA `aria-valuenow`. */
   readonly valueNow?: number
   readonly valueMin: number
   readonly valueMax: number
-  /** Return the actual rendered width in px at drag start so grabbing a squeezed pane never jumps. */
+  /** Return the resolved width in px at drag start so grabbing a squeezed pane never jumps. */
   readonly onDragStart: () => number
   /** Called with `(startWidth, dx)` where `dx = clientX - startClientX`. */
   readonly onDragMove: (startWidth: number, dx: number) => void
-  /** Called when a drag completes with final `(startWidth, dx)` so callers can persist once. */
+  /** Called when a drag with non-zero movement completes with final `(startWidth, dx)` so callers can persist once. */
   readonly onDragEnd: (startWidth: number, dx: number) => void
   /** Called on ArrowLeft / ArrowRight step adjustment (`deltaPx` is positive when growing the owning pane). */
   readonly onStep: (deltaPx: number) => void
@@ -226,6 +228,20 @@ const handleStyles = {
     display: 'flex',
     justifyContent: 'center',
   },
+  overlayHitStrip: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: 8,
+    marginLeft: -4,
+    zIndex: 12,
+    cursor: 'col-resize',
+    touchAction: 'none',
+    outline: 'none',
+    background: 'transparent',
+    display: 'flex',
+    justifyContent: 'center',
+  },
   guideLine: {
     width: 2,
     height: '100%',
@@ -241,6 +257,7 @@ const handleStyles = {
 export function PaneResizeHandle({
   side,
   label,
+  overlayLeft,
   valueNow,
   valueMin,
   valueMax,
@@ -257,6 +274,7 @@ export function PaneResizeHandle({
     readonly pointerId: number
     readonly originX: number
     readonly startWidth: number
+    moved: boolean
   } | null>(null)
   const latestXRef = useRef(0)
   const rafRef = useRef<number | null>(null)
@@ -293,7 +311,10 @@ export function PaneResizeHandle({
     setDragging(false)
     if (commit) {
       const dx = (finalClientX ?? latestXRef.current) - active.originX
-      callbacksRef.current.onDragEnd(active.startWidth, dx)
+      // D196 L1: A bare click (zero horizontal displacement) must never alter pane width or freeze adaptive defaults.
+      if (active.moved || dx !== 0) {
+        callbacksRef.current.onDragEnd(active.startWidth, dx)
+      }
     }
   }, [restoreBodyStyle])
 
@@ -316,6 +337,7 @@ export function PaneResizeHandle({
       pointerId: e.pointerId,
       originX: e.clientX,
       startWidth,
+      moved: false,
     }
     latestXRef.current = e.clientX
     if (typeof document !== 'undefined' && document.body !== null) {
@@ -333,6 +355,10 @@ export function PaneResizeHandle({
     const active = activeRef.current
     if (active === null || active.pointerId !== e.pointerId) return
     latestXRef.current = e.clientX
+    if (e.clientX !== active.originX) {
+      active.moved = true
+    }
+    if (!active.moved) return
     if (rafRef.current === null) {
       rafRef.current = requestAnimationFrame(() => {
         rafRef.current = null
@@ -347,7 +373,10 @@ export function PaneResizeHandle({
     const active = activeRef.current
     if (active === null || active.pointerId !== e.pointerId) return
     const dx = e.clientX - active.originX
-    callbacksRef.current.onDragMove(active.startWidth, dx)
+    if (dx !== 0) {
+      active.moved = true
+      callbacksRef.current.onDragMove(active.startWidth, dx)
+    }
     finishDrag(true, e.clientX)
   }, [finishDrag])
 
@@ -377,37 +406,38 @@ export function PaneResizeHandle({
       ? 'var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.16))'
       : 'transparent'
 
-  return (
-    <div style={handleStyles.anchor} data-window-drag-exclude="">
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={label}
-        aria-valuemin={valueMin}
-        aria-valuemax={valueMax}
-        aria-valuenow={valueNow}
-        tabIndex={0}
-        title={label}
-        style={handleStyles.hitStrip}
-        data-pane-resize-handle={side}
-        data-dragging={dragging ? 'true' : undefined}
-        data-window-drag-exclude=""
-        onPointerEnter={() => { setHovered(true) }}
-        onPointerLeave={() => { setHovered(false) }}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerCancel}
-        onLostPointerCapture={handlePointerCancel}
-        onDoubleClick={e => {
-          e.preventDefault()
-          e.stopPropagation()
-          callbacksRef.current.onReset()
-        }}
-        onKeyDown={handleKeyDown}
-      >
-        <div style={{ ...handleStyles.guideLine, backgroundColor: lineColor }} aria-hidden="true" />
-      </div>
+  const strip = (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuemin={valueMin}
+      aria-valuemax={valueMax}
+      aria-valuenow={valueNow}
+      tabIndex={0}
+      title={label}
+      style={overlayLeft !== undefined ? { ...handleStyles.overlayHitStrip, left: overlayLeft } : handleStyles.hitStrip}
+      data-pane-resize-handle={side}
+      data-dragging={dragging ? 'true' : undefined}
+      data-window-drag-exclude=""
+      onPointerEnter={() => { setHovered(true) }}
+      onPointerLeave={() => { setHovered(false) }}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
+      onDoubleClick={e => {
+        e.preventDefault()
+        e.stopPropagation()
+        callbacksRef.current.onReset()
+      }}
+      onKeyDown={handleKeyDown}
+    >
+      <div style={{ ...handleStyles.guideLine, backgroundColor: lineColor }} aria-hidden="true" />
     </div>
   )
+
+  if (overlayLeft !== undefined) return strip
+  return <div style={handleStyles.anchor}>{strip}</div>
 }

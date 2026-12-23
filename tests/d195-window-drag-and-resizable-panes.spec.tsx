@@ -573,4 +573,313 @@ describe('D195 · Window Drag Regions & Resizable Three-Column Workbench', () =>
     expect(localStorage.getItem(RIGHT_PANE_STORAGE_KEY)).toBeNull()
     view.unmount()
   })
+
+  it('⑥ D196 L1 regression: bare clicks on left/right splitters never drift width (+1px) or freeze adaptive defaults into localStorage', () => {
+    const now = Date.now()
+    const botA: PanelBotProfile = { id: 'bot-a', name: '主设计师', backend: 'agy', defaultCwd: '/tmp', createdAt: now, updatedAt: now }
+    const chatA: PanelChat = {
+      chatId: 'chat-a',
+      botId: 'bot-a',
+      groupId: 'grp-1',
+      label: '主设计师',
+      backend: 'agy',
+      cwd: '/tmp',
+      status: 'idle',
+      direct: true,
+      createdAt: now,
+      lastUsedAt: now,
+    }
+    const group: PanelGroupRecord = {
+      id: 'grp-1',
+      name: '测试群',
+      hostChatId: 'chat-a',
+      defaultCwd: '/tmp',
+      members: [{ chatId: 'chat-a', displayName: '主设计师' }],
+      createdAt: now,
+      updatedAt: now,
+    }
+    const roomSource = makeGroupRoomSource(group)
+    const view = render(
+      <MainMonitor
+        features={makeFeaturesSource()}
+        useChats={makeUseChats([chatA])}
+        workbenchState={makeWorkbenchState([botA], [group])}
+        groupRoomSourceFor={() => roomSource}
+        sourceFor={() => makeDetailSource(chatA)}
+        workbench={{
+          send: async () => ({}),
+          steer: async () => ({}),
+          close: async () => {},
+          purge: async () => {},
+          createBot: async () => botA,
+          createGroup: async () => group,
+          postGroupMessage: async () => ({ wokenChatIds: [], skipped: [] }),
+        }}
+        panelActive
+        t={t}
+      />,
+    )
+
+    const rail = view.container.querySelector('[data-monitor-list]') as HTMLElement
+    const panel = view.container.querySelector('[data-shared-domain-panel]') as HTMLElement
+    const leftHandle = view.container.querySelector('[data-pane-resize-handle="left"]') as HTMLElement
+    const rightHandle = view.container.querySelector('[data-pane-resize-handle="right"]') as HTMLElement
+
+    // Simulate the 0.5px border-box rounding trap (244.5px outer rect) that previously caused 244 -> 245 -> 246 -> 247.
+    vi.spyOn(rail, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, width: 244.5, height: 800, top: 0, left: 0, right: 244.5, bottom: 800, toJSON: () => ({}),
+    })
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({
+      x: 900, y: 0, width: 248, height: 800, top: 0, left: 900, right: 1148, bottom: 800, toJSON: () => ({}),
+    })
+
+    // Repeated zero-movement clicks on BOTH splitters must be complete no-ops
+    for (let i = 1; i <= 3; i += 1) {
+      fireEvent.pointerDown(leftHandle, { button: 0, pointerId: i, clientX: 244 })
+      fireEvent.pointerMove(leftHandle, { button: 0, pointerId: i, clientX: 244 })
+      fireEvent.pointerUp(leftHandle, { button: 0, pointerId: i, clientX: 244 })
+      fireEvent.pointerDown(rightHandle, { button: 0, pointerId: 10 + i, clientX: 900 })
+      fireEvent.pointerMove(rightHandle, { button: 0, pointerId: 10 + i, clientX: 900 })
+      fireEvent.pointerUp(rightHandle, { button: 0, pointerId: 10 + i, clientX: 900 })
+    }
+    expect(rail.style.width).toBe('calc(244px + var(--dsh-frame-leading-clearance, 0px))')
+    expect(panel.style.width).toBe('clamp(288px, 22vw, 400px)')
+    expect(localStorage.getItem(LEFT_PANE_STORAGE_KEY)).toBeNull()
+    expect(localStorage.getItem(RIGHT_PANE_STORAGE_KEY)).toBeNull()
+
+    // Real drag (+40px) starts from exact resolved width (244), producing 284px (NEVER 285px)
+    fireEvent.pointerDown(leftHandle, { button: 0, pointerId: 20, clientX: 244 })
+    fireEvent.pointerUp(leftHandle, { button: 0, pointerId: 20, clientX: 284 })
+    expect(rail.style.width).toBe('calc(284px + var(--dsh-frame-leading-clearance, 0px))')
+    expect(localStorage.getItem(LEFT_PANE_STORAGE_KEY)).toBe('284')
+    view.unmount()
+  })
+
+  it('⑦ D196 L2 regression: left splitter follows detailPane & all top drag headers in DOM order (entire 8px strip stays no-drag)', () => {
+    const now = Date.now()
+    const botA: PanelBotProfile = { id: 'bot-a', name: '主设计师', backend: 'agy', defaultCwd: '/tmp', createdAt: now, updatedAt: now }
+    const chatA: PanelChat = {
+      chatId: 'chat-a',
+      botId: 'bot-a',
+      groupId: 'grp-1',
+      label: '主设计师',
+      backend: 'agy',
+      cwd: '/tmp',
+      status: 'idle',
+      direct: true,
+      createdAt: now,
+      lastUsedAt: now,
+    }
+    const group: PanelGroupRecord = {
+      id: 'grp-1',
+      name: '测试群',
+      hostChatId: 'chat-a',
+      defaultCwd: '/tmp',
+      members: [{ chatId: 'chat-a', displayName: '主设计师' }],
+      createdAt: now,
+      updatedAt: now,
+    }
+    const roomSource = makeGroupRoomSource(group)
+    const view = render(
+      <MainMonitor
+        features={makeFeaturesSource()}
+        useChats={makeUseChats([chatA])}
+        workbenchState={makeWorkbenchState([botA], [group])}
+        groupRoomSourceFor={() => roomSource}
+        sourceFor={() => makeDetailSource(chatA)}
+        workbench={{
+          send: async () => ({}),
+          steer: async () => ({}),
+          close: async () => {},
+          purge: async () => {},
+          createBot: async () => botA,
+          createGroup: async () => group,
+          postGroupMessage: async () => ({ wokenChatIds: [], skipped: [] }),
+        }}
+        panelActive
+        t={t}
+      />,
+    )
+
+    const railHeader = view.container.querySelector('[data-monitor-rail-header]')!
+    const roomHeader = view.container.querySelector('[data-group-room="grp-1"] > header')!
+    const leftHandle = view.container.querySelector('[data-pane-resize-handle="left"]') as HTMLElement
+    const rightHandle = view.container.querySelector('[data-pane-resize-handle="right"]') as HTMLElement
+
+    // In Electron/DSH `window-drag/regions.ts`, the LAST box in DOM order wins at overlapping coordinates.
+    // Left splitter MUST follow both railHeader and roomHeader in DOM order so its right 4px is NEVER overwritten by roomHeader!
+    expect(railHeader.compareDocumentPosition(leftHandle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(roomHeader.compareDocumentPosition(leftHandle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(leftHandle.hasAttribute('data-window-drag-exclude')).toBe(true)
+    expect(leftHandle.style.left).toBe('calc(244px + var(--dsh-frame-leading-clearance, 0px))')
+
+    // Empty drag band must NOT mount while a group is selected; right splitter wrapper must not duplicate exclude mark
+    expect(view.container.querySelector('[data-monitor-empty-drag-band]')).toBeNull()
+    expect(rightHandle.parentElement?.hasAttribute('data-window-drag-exclude')).toBe(false)
+
+    // Focus direct header is ALSO earlier in DOM order than leftHandle
+    fireEvent.click(view.container.querySelector('[data-room-member-pill="chat-a"]')!)
+    const focusHeader = view.container.querySelector('[data-room-focus-header="chat-a"]')!
+    expect(focusHeader.compareDocumentPosition(leftHandle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    view.unmount()
+
+    // Empty state drag band is ALSO earlier in DOM order than leftHandle
+    const emptyView = render(
+      <MainMonitor
+        features={makeFeaturesSource()}
+        useChats={makeUseChats([])}
+        workbenchState={makeWorkbenchState([], [])}
+        sourceFor={() => makeDetailSource(chatA)}
+        workbench={{
+          send: async () => ({}),
+          steer: async () => ({}),
+          close: async () => {},
+          purge: async () => {},
+          createBot: async () => botA,
+          createGroup: async () => group,
+          postGroupMessage: async () => ({ wokenChatIds: [], skipped: [] }),
+        }}
+        panelActive
+        t={t}
+      />,
+    )
+    const emptyBand = emptyView.container.querySelector('[data-monitor-empty-drag-band]')!
+    const emptyLeftHandle = emptyView.container.querySelector('[data-pane-resize-handle="left"]')!
+    expect(emptyBand.compareDocumentPosition(emptyLeftHandle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    emptyView.unmount()
+  })
+
+  it('⑧ D196 solver edges, dynamic viewport ceiling with macOS clearance, and body cursor/userSelect cleanup on pointerUp & lostPointerCapture', () => {
+    // No right pane: left rail still clamped to preserve CENTER_PANE_MIN (360)
+    const noRight = resolveWorkbenchPanes({
+      viewportWidth: 640,
+      leadingClearance: 0,
+      leftPref: 380,
+      rightPref: undefined,
+      hasRightPane: false,
+    })
+    expect(noRight.leftBaseWidth).toBe(280) // 640 - 360
+    expect(noRight.rightWidth).toBeUndefined()
+
+    // Default (un-customized) right pane squeezes gracefully when room width is too tight for 248px + 360px
+    const defaultSqueeze = resolveWorkbenchPanes({
+      viewportWidth: 848,
+      leadingClearance: 0,
+      leftPref: undefined,
+      rightPref: undefined,
+      hasRightPane: true,
+    })
+    expect(defaultSqueeze.leftBaseWidth).toBe(244)
+    expect(defaultSqueeze.rightWidth).toBe(244) // roomWidth=604, 604-248=356 < 360 -> squeezed to 604-360=244
+    expect(defaultSqueeze.rightCompact).toBe(true)
+
+    // Wide leftPref with default right pane yields so center + min right fit
+    const wideLeftDefaultRight = resolveWorkbenchPanes({
+      viewportWidth: 860,
+      leadingClearance: 0,
+      leftPref: 380,
+      rightPref: undefined,
+      hasRightPane: true,
+    })
+    expect(wideLeftDefaultRight.leftBaseWidth).toBe(260) // 860 - 360 - 240
+    expect(wideLeftDefaultRight.rightWidth).toBe(240)
+
+    // Mounted MainMonitor: viewport=960 + macOS clearance=72px dynamically caps left drag below 380px,
+    // and body cursor/userSelect are set on pointerDown & cleanly restored on pointerUp AND lostPointerCapture.
+    const now = Date.now()
+    const botA: PanelBotProfile = { id: 'bot-a', name: '主设计师', backend: 'agy', defaultCwd: '/tmp', createdAt: now, updatedAt: now }
+    const chatA: PanelChat = {
+      chatId: 'chat-a',
+      botId: 'bot-a',
+      groupId: 'grp-1',
+      label: '主设计师',
+      backend: 'agy',
+      cwd: '/tmp',
+      status: 'idle',
+      direct: true,
+      createdAt: now,
+      lastUsedAt: now,
+    }
+    const group: PanelGroupRecord = {
+      id: 'grp-1',
+      name: '测试群',
+      hostChatId: 'chat-a',
+      defaultCwd: '/tmp',
+      members: [{ chatId: 'chat-a', displayName: '主设计师' }],
+      createdAt: now,
+      updatedAt: now,
+    }
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-acp-main-monitor')) {
+        return { x: 0, y: 0, width: 960, height: 800, top: 0, left: 0, right: 960, bottom: 800, toJSON: () => ({}) }
+      }
+      return origGetRect.call(this)
+    })
+    const origGetComputedStyle = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
+      const style = origGetComputedStyle(el, pseudo)
+      if (el instanceof HTMLElement && el.hasAttribute('data-acp-main-monitor')) {
+        return new Proxy(style, {
+          get(target, prop) {
+            if (prop === 'getPropertyValue') {
+              return (name: string) => (name === '--dsh-frame-leading-clearance' ? '72px' : target.getPropertyValue(name))
+            }
+            const val = Reflect.get(target, prop)
+            return typeof val === 'function' ? val.bind(target) : val
+          },
+        })
+      }
+      return style
+    })
+
+    document.body.style.cursor = 'auto'
+    document.body.style.userSelect = 'text'
+    const roomSource = makeGroupRoomSource(group)
+    const view = render(
+      <MainMonitor
+        features={makeFeaturesSource()}
+        useChats={makeUseChats([chatA])}
+        workbenchState={makeWorkbenchState([botA], [group])}
+        groupRoomSourceFor={() => roomSource}
+        sourceFor={() => makeDetailSource(chatA)}
+        workbench={{
+          send: async () => ({}),
+          steer: async () => ({}),
+          close: async () => {},
+          purge: async () => {},
+          createBot: async () => botA,
+          createGroup: async () => group,
+          postGroupMessage: async () => ({ wokenChatIds: [], skipped: [] }),
+        }}
+        panelActive
+        t={t}
+      />,
+    )
+
+    const rail = view.container.querySelector('[data-monitor-list]') as HTMLElement
+    const leftHandle = view.container.querySelector('[data-pane-resize-handle="left"]') as HTMLElement
+    // Available for left: 960 - 72 (clearance) - 360 (center) - 248 (compact right) = 280px (strictly below 380px!)
+    fireEvent.pointerDown(leftHandle, { button: 0, pointerId: 30, clientX: 244 })
+    expect(document.body.style.cursor).toBe('col-resize')
+    expect(document.body.style.userSelect).toBe('none')
+    fireEvent.pointerUp(leftHandle, { button: 0, pointerId: 30, clientX: 600 })
+    expect(document.body.style.cursor).toBe('auto')
+    expect(document.body.style.userSelect).toBe('text')
+    expect(rail.style.width).toBe('calc(280px + var(--dsh-frame-leading-clearance, 0px))')
+
+    // lostPointerCapture ends drag and restores body cursor/userSelect cleanly
+    fireEvent.pointerDown(leftHandle, { button: 0, pointerId: 31, clientX: 280 })
+    expect(leftHandle.getAttribute('data-dragging')).toBe('true')
+    expect(document.body.style.cursor).toBe('col-resize')
+    fireEvent(leftHandle, new Event('lostpointercapture', { bubbles: true }))
+    // PointerEvent with matching pointerId triggers handlePointerCancel on lostPointerCapture
+    const lostEv = new Event('lostpointercapture', { bubbles: true }) as Event & { pointerId: number }
+    Object.defineProperty(lostEv, 'pointerId', { value: 31 })
+    fireEvent(leftHandle, lostEv)
+    expect(leftHandle.getAttribute('data-dragging')).toBeNull()
+    expect(document.body.style.cursor).toBe('auto')
+    expect(document.body.style.userSelect).toBe('text')
+    view.unmount()
+  })
 })

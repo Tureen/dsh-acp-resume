@@ -474,6 +474,7 @@ const CLEAR_ICON = <IconCloseOutlineRegular size={11} />
 
 const styles = {
   root: {
+    position: 'relative',
     display: 'flex',
     height: '100%',
     minHeight: 0,
@@ -489,6 +490,7 @@ const styles = {
     display: 'flex',
     flexDirection: 'column',
     minHeight: 0,
+    boxSizing: 'border-box',
     borderRight: '0.5px solid var(--dsw-alias-border-l2)',
     background: 'var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base))',
   },
@@ -2428,7 +2430,6 @@ function MainMonitorView({
 
   // D195: Resizable three-column workbench layout (left rail | center conversation | right shared domain).
   const monitorRootRef = useRef<HTMLElement>(null)
-  const railRef = useRef<HTMLElement>(null)
   const [paneViewport, setPaneViewport] = useState<{ readonly width: number; readonly clearance: number }>({ width: 0, clearance: 0 })
   const [leftPanePref, setLeftPanePref] = useState<number | undefined>(() =>
     readStoredPaneWidth(LEFT_PANE_STORAGE_KEY, LEFT_PANE_MIN, LEFT_PANE_MAX),
@@ -2492,11 +2493,8 @@ function MainMonitorView({
     paneLayout.leftBaseWidth,
   )
 
-  const handleLeftPaneDragStart = useCallback((): number => {
-    const measured = railRef.current?.getBoundingClientRect().width ?? 0
-    if (measured > 0) return Math.max(LEFT_PANE_MIN, Math.round(measured - paneViewport.clearance))
-    return paneLayout.leftBaseWidth
-  }, [paneLayout.leftBaseWidth, paneViewport.clearance])
+  // D196 L1: Start drag from the resolved `paneLayout.leftBaseWidth` (never outer `getBoundingClientRect`, which adds 0.5px border drift).
+  const handleLeftPaneDragStart = useCallback((): number => paneLayout.leftBaseWidth, [paneLayout.leftBaseWidth])
   const handleLeftPaneDragMove = useCallback((startWidth: number, dx: number) => {
     setLeftPanePref(clampPaneWidth(startWidth + dx, LEFT_PANE_MIN, leftPaneMax))
   }, [leftPaneMax])
@@ -3285,7 +3283,6 @@ function MainMonitorView({
     >
       <MarkdownCompactStyle />
       <aside
-        ref={railRef}
         style={{
           ...styles.rail,
           width: `calc(${paneLayout.leftBaseWidth}px + var(--dsh-frame-leading-clearance, 0px))`,
@@ -3543,18 +3540,6 @@ function MainMonitorView({
           </div>
         )}
       </aside>
-      <PaneResizeHandle
-        side="left"
-        label={t('paneResizeLeftLabel')}
-        valueNow={paneLayout.leftBaseWidth}
-        valueMin={LEFT_PANE_MIN}
-        valueMax={leftPaneMax}
-        onDragStart={handleLeftPaneDragStart}
-        onDragMove={handleLeftPaneDragMove}
-        onDragEnd={handleLeftPaneDragEnd}
-        onStep={handleLeftPaneStep}
-        onReset={handleLeftPaneReset}
-      />
       <div style={styles.detailPane} data-monitor-detail="">
         {selectedGroup === undefined && selected === undefined ? (
           <div style={styles.detailEmptyDragBand} data-window-drag="" data-monitor-empty-drag-band="" aria-hidden="true" />
@@ -3842,6 +3827,20 @@ function MainMonitorView({
           <div style={styles.detailFallbackAnchor}>{runningAnchorNode}</div>
         ) : null}
       </div>
+      {/* D196 L2: Mount left splitter AFTER `detailPane` in DOM order (matching DSH AppFrame) so its `data-window-drag-exclude` wins over both left & center top drag headers across the full 8px strip. */}
+      <PaneResizeHandle
+        side="left"
+        label={t('paneResizeLeftLabel')}
+        overlayLeft={`calc(${paneLayout.leftBaseWidth}px + var(--dsh-frame-leading-clearance, 0px))`}
+        valueNow={paneLayout.leftBaseWidth}
+        valueMin={LEFT_PANE_MIN}
+        valueMax={leftPaneMax}
+        onDragStart={handleLeftPaneDragStart}
+        onDragMove={handleLeftPaneDragMove}
+        onDragEnd={handleLeftPaneDragEnd}
+        onStep={handleLeftPaneStep}
+        onReset={handleLeftPaneReset}
+      />
       {d100Enabled && workbench !== undefined ? (
         <>
           <CreateBotModal

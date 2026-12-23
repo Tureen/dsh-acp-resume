@@ -8176,10 +8176,12 @@ export function GroupRoomView({
 
   const effectiveCompactDomain = rightPaneCompact ?? compactDomain
   const measureRightPaneWidth = useCallback((): number => {
+    // D196 L1: Use resolved explicit width directly when already set; only measure rendered box for responsive CSS defaults.
+    if (rightPaneWidth !== undefined) return rightPaneWidth
     const panelEl = rootRef.current?.querySelector<HTMLElement>('[data-shared-domain-panel]')
     const measured = panelEl?.getBoundingClientRect().width ?? 0
     if (measured > 0) return Math.round(measured)
-    return rightPaneWidth ?? (effectiveCompactDomain ? RIGHT_PANE_DEFAULT_COMPACT_WIDTH : 320)
+    return effectiveCompactDomain ? RIGHT_PANE_DEFAULT_COMPACT_WIDTH : 320
   }, [effectiveCompactDomain, rightPaneWidth])
 
   if (snapshot.status === 'gone') {
