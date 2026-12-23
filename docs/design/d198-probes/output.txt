@@ -1,0 +1,18 @@
+# mutations vs d195 + client.spec.tsx; FULL = 存活者跑全量
+相关套件内杀:f1 f2 f3 f4 f9 m02 m05 m06 m09 m18 m20 m22
+FULL f5-move-guard-off KILLED
+FULL f6-right-start-measure SURVIVED
+FULL f7-rail-border-box-off SURVIVED
+FULL f8-root-relative-off SURVIVED
+FULL m03-ratio-cap-off SURVIVED
+FULL m07-left-drag-static-max SURVIVED
+FULL m08-right-drag-static-max SURVIVED
+FULL m11-compact-override-off SURVIVED
+注:f6 等价(共享域面板 border-box,量外框=宽度);f7 近似等价(0.5px);f8 真实存活：去掉根容器 position:relative 后分割线落到 x=196(应 476),jsdom 无布局看不到
+注:edges.json 里的 f8 探针清掉了根容器内联 position,之后 align.json 是重新加载后的结果
+
+# 全量:
+ Test Files  185 passed (185)
+      Tests  1774 passed (1774)
+静态门禁 typecheck:client / check:client-style / check:compatibility 均 exit 0;run.ts 0 行差异
+包:dsh-acp-resume-2.3.5.tgz shasum 118601a19d9954e1c822918f8d0f1fe77cbc2c2f,隔离 DSH 0.3.0-rc.2 web,真实 osascript 0 次(假 osascript 拦到 2 次文稿路径查询)

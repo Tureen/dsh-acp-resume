@@ -1,0 +1,57 @@
+import os, subprocess, sys, re
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-231b/'
+W='src/client/workbench-panes.tsx'; MM='src/client/MainMonitor.tsx'; GR='src/client/GroupRoomView.tsx'
+def order_back(src):
+    # move the D196 L2 left splitter block back before detailPane (revert L2 DOM order)
+    start = src.index("      {/* D196 L2: Mount left splitter AFTER")
+    end = src.index("      />\n", start) + len("      />\n")
+    block = src[start:end]
+    src2 = src[:start] + src[end:]
+    anchor = "      <div style={styles.detailPane} data-monitor-detail=\"\">"
+    return src2.replace(anchor, block + anchor, 1)
+M={
+ 'f1-zero-click-commit': (W, "      if (active.moved || dx !== 0) {", "      if (true) {"),
+ 'f2-start-plus-border': (MM, "useCallback((): number => paneLayout.leftBaseWidth, [paneLayout.leftBaseWidth])", "useCallback((): number => paneLayout.leftBaseWidth + 1, [paneLayout.leftBaseWidth])"),
+ 'f3-left-handle-order-back': (MM, None, order_back),
+ 'f4-pointerup-zero-move': (W, "    if (dx !== 0) {\n      active.moved = true\n      callbacksRef.current.onDragMove(active.startWidth, dx)\n    }", "    active.moved = true\n    callbacksRef.current.onDragMove(active.startWidth, dx)"),
+ 'f5-move-guard-off': (W, "    if (!active.moved) return\n", ""),
+ 'f6-right-start-measure': (GR, "    if (rightPaneWidth !== undefined) return rightPaneWidth\n", ""),
+ 'f7-rail-border-box-off': (MM, "    minHeight: 0,\n    boxSizing: 'border-box',\n    borderRight: '0.5px solid var(--dsw-alias-border-l2)',", "    minHeight: 0,\n    borderRight: '0.5px solid var(--dsw-alias-border-l2)',"),
+ 'f8-root-relative-off': (MM, "  root: {\n    position: 'relative',\n", "  root: {\n"),
+ 'f9-overlay-exclude-off': (W, "      data-dragging={dragging ? 'true' : undefined}\n      data-window-drag-exclude=\"\"", "      data-dragging={dragging ? 'true' : undefined}"),
+ 'm02-default-squeeze-off': (W, "  if (roomWidth - defaultRight < CENTER_PANE_MIN) {", "  if (false) {"),
+ 'm03-ratio-cap-off': (W, "Math.min(RIGHT_PANE_MAX, Math.floor(viewport * RIGHT_PANE_MAX_RATIO))", "RIGHT_PANE_MAX"),
+ 'm05-no-right-left-cap-off': (W, "      leftBaseWidth: Math.min(desiredLeft, maxLeft),", "      leftBaseWidth: desiredLeft,"),
+ 'm06-default-left-cap-off': (W, "  const leftBase = Math.min(desiredLeft, maxLeftWithRight)", "  const leftBase = desiredLeft"),
+ 'm07-left-drag-static-max': (MM, "    setLeftPanePref(clampPaneWidth(startWidth + dx, LEFT_PANE_MIN, leftPaneMax))", "    setLeftPanePref(clampPaneWidth(startWidth + dx, LEFT_PANE_MIN, LEFT_PANE_MAX))"),
+ 'm08-right-drag-static-max': (MM, "    const next = clampPaneWidth(startWidth - dx, RIGHT_PANE_MIN, rightPaneMax)\n", "    const next = clampPaneWidth(startWidth - dx, RIGHT_PANE_MIN, RIGHT_PANE_MAX)\n"),
+ 'm09-clearance-ignored': (MM, "        if (Number.isFinite(parsed) && parsed > 0) clearance = Math.round(parsed)", "        if (false) clearance = Math.round(parsed)"),
+ 'm11-compact-override-off': (GR, "  const effectiveCompactDomain = rightPaneCompact ?? compactDomain", "  const effectiveCompactDomain = compactDomain"),
+ 'm18-lost-capture-noop': (W, "      onLostPointerCapture={handlePointerCancel}\n", ""),
+ 'm20-body-style-restore-off': (W, "    restoreBodyStyle()\n    setDragging(false)", "    setDragging(false)"),
+ 'm22-empty-band-always': (MM, "        {selectedGroup === undefined && selected === undefined ? (", "        {true ? ("),
+}
+TESTS=['tests/d195-window-drag-and-resizable-panes.spec.tsx','tests/client.spec.tsx']
+mode=os.environ.get('MODE','suite')
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if old is None:
+        mutated = new(orig)
+        if mutated == orig: print(name,'PATTERN noop', flush=True); continue
+    else:
+        if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+        mutated = orig.replace(old,new)
+    try:
+        open(fp,'w',encoding='utf-8').write(mutated)
+        if mode=='full':
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(('FULL ' if mode=='full' else '')+name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)
+print('suites', TESTS)

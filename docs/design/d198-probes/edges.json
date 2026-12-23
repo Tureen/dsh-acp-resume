@@ -1,0 +1,36 @@
+{
+ "adaptive": {
+  "rail": 200,
+  "panel": 317,
+  "panelStyle": "clamp(288px, 22vw, 400px)",
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "200"
+  }
+ },
+ "afterVerticalOnly": {
+  "rail": 200,
+  "panel": 317,
+  "panelStyle": "clamp(288px, 22vw, 400px)",
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "200"
+  }
+ },
+ "after1pxJitter": {
+  "rail": 200,
+  "panel": 318,
+  "panelStyle": "318px",
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "200",
+   "acp-resume:workbench:right-pane-width:v1": "318"
+  }
+ },
+ "boxSizing": {
+  "panel": "border-box",
+  "rail": "border-box"
+ },
+ "f8": {
+  "before": 476,
+  "after": 196,
+  "offsetParent": "DIV.PIRFFq_frame"
+ }
+}

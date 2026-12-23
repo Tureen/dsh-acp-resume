@@ -1,0 +1,43 @@
+// In-page collector modeled on DSH apps/web/tests/support.ts collectWindowSurface + regions.ts isDraggableAt.
+// Returns plugin-scoped drag rows, swallowed controls (hittable samples inside the composed drag surface),
+// and the draggable state of named probe points.
+(arg) => {
+  const INTERACTIVE = [
+    'button', 'a', 'input', 'select', 'textarea', 'summary', "[contenteditable='true']", '[tabindex]',
+    "[role='dialog']", "[role='alertdialog']", "[role='menu']", "[role='listbox']", "[role='tooltip']",
+    "[role='button']", "[role='link']", "[role='tab']", "[role='menuitem']", "[role='menuitemcheckbox']",
+    "[role='menuitemradio']", "[role='option']", "[role='checkbox']", "[role='radio']", "[role='switch']",
+    "[role='slider']", "[role='combobox']", "[role='textbox']",
+  ].join(', ')
+  document.documentElement.dataset.platform = 'darwin'
+  const scope = document.querySelector(arg?.scope ?? '[data-acp-main-monitor]')
+  const regions = []
+  const controls = []
+  const desc = (el) => {
+    const a = [...el.attributes].filter(x => x.name.startsWith('data-') || x.name === 'aria-label' || x.name === 'role').map(x => x.value === '' ? x.name : `${x.name}=${x.value.slice(0, 30)}`).join(' ')
+    return `${el.tagName.toLowerCase()}${a ? '[' + a + ']' : ''} "${(el.textContent || '').trim().slice(0, 24)}"`
+  }
+  for (const el of document.querySelectorAll('*')) {
+    const st = getComputedStyle(el)
+    if (st.visibility === 'hidden' || st.display === 'none') continue
+    const r = el.getBoundingClientRect()
+    if (r.width === 0 || r.height === 0) continue
+    const region = st.getPropertyValue('-webkit-app-region')
+    const box = { x: r.x, y: r.y, width: r.width, height: r.height }
+    if (region === 'drag' || region === 'no-drag') regions.push({ ...box, draggable: region === 'drag', inScope: scope?.contains(el) ?? false, d: region === 'drag' ? desc(el) : undefined })
+    if (scope === null || !scope.contains(el) || !el.matches(INTERACTIVE)) continue
+    const ix = Math.min(2, r.width / 4), iy = Math.min(2, r.height / 4)
+    const samples = [[r.x + r.width / 2, r.y + r.height / 2], [r.x + ix, r.y + iy], [r.x + r.width - ix, r.y + iy], [r.x + ix, r.y + r.height - iy], [r.x + r.width - ix, r.y + r.height - iy]]
+    const hits = samples.filter(([x, y]) => { const top = document.elementFromPoint(x, y); return top !== null && (top === el || el.contains(top)) })
+    controls.push({ ...box, hits, d: desc(el) })
+  }
+  const drag = (x, y) => { let v = false; for (const g of regions) if (x >= g.x && x < g.x + g.width && y >= g.y && y < g.y + g.height) v = g.draggable; return v }
+  const swallowed = controls.filter(c => c.hits.some(([x, y]) => drag(x, y))).map(c => ({ d: c.d, rect: [Math.round(c.x), Math.round(c.y), Math.round(c.width), Math.round(c.height)], swallowedSamples: c.hits.filter(([x, y]) => drag(x, y)).map(([x, y]) => [Math.round(x), Math.round(y)]) }))
+  const rows = regions.filter(g => g.draggable && g.inScope).map(g => ({ d: g.d, rect: [Math.round(g.x), Math.round(g.y), Math.round(g.width), Math.round(g.height)] }))
+  const probes = {}
+  for (const [name, [x, y]] of Object.entries(arg?.points ?? {})) {
+    const top = document.elementFromPoint(x, y)
+    probes[name] = { at: [x, y], drag: drag(x, y), top: top ? desc(top) : null }
+  }
+  return { rows, swallowed, probes, vw: innerWidth, vh: innerHeight }
+}

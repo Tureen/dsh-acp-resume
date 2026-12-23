@@ -1,0 +1,43 @@
+{
+ "open1440": {
+  "railRight": 524,
+  "stripCenter": 524,
+  "clearance": "0",
+  "rootX": 280,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "ls": null
+ },
+ "open1000": {
+  "railRight": 300,
+  "stripCenter": 300,
+  "clearance": "0",
+  "rootX": 56,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "ls": null
+ },
+ "collapsed1440": {
+  "railRight": 300,
+  "stripCenter": 300,
+  "clearance": "0",
+  "rootX": 56,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "ls": null
+ },
+ "collapsedSwallowed": [],
+ "collapsedAfterDrag": {
+  "railRight": 460,
+  "stripCenter": 460,
+  "clearance": "160px",
+  "rootX": 56,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "ls": null
+ },
+ "collapsedAfterHome": {
+  "railRight": 460,
+  "stripCenter": 460,
+  "clearance": "160px",
+  "rootX": 56,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "ls": null
+ }
+}

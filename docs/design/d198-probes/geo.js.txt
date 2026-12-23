@@ -1,0 +1,9 @@
+() => {
+  const r = s => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)] }
+  const room = r('[data-group-room]'), rail = r('[data-monitor-list]'), panel = r('[data-shared-domain-panel]')
+  const lhEl = document.querySelector('[data-pane-resize-handle=left]'), rhEl = document.querySelector('[data-pane-resize-handle=right]')
+  return { iw: innerWidth, root: r('[data-acp-main-monitor]'), rail, room, panel, center: room && panel ? panel[0] - room[0] : null, lh: r('[data-pane-resize-handle=left]'), rh: r('[data-pane-resize-handle=right]'), header: r('[data-group-room] header'),
+    railStyle: document.querySelector('[data-monitor-list]')?.style.width, panelStyle: document.querySelector('[data-shared-domain-panel]')?.style.width,
+    aria: { l: lhEl && [lhEl.getAttribute('aria-valuenow'), lhEl.getAttribute('aria-valuemax')], r: rhEl && [rhEl.getAttribute('aria-valuenow'), rhEl.getAttribute('aria-valuemax')] },
+    ls: Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.includes('pane-width'))), compact: document.querySelector('[data-shared-domain-panel]')?.getAttribute('data-shared-domain-compact') }
+}

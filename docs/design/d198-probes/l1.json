@@ -1,0 +1,149 @@
+{
+ "reply": true,
+ "start": {
+  "rail": 244,
+  "center": 668,
+  "panel": 248,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "lh": [
+   520,
+   0,
+   8,
+   900
+  ],
+  "ls": {}
+ },
+ "L1_leftClick1": {
+  "rail": 244,
+  "center": 668,
+  "panel": 248,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "lh": [
+   520,
+   0,
+   8,
+   900
+  ],
+  "ls": {}
+ },
+ "L1_leftClick2": {
+  "rail": 244,
+  "center": 668,
+  "panel": 248,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "lh": [
+   520,
+   0,
+   8,
+   900
+  ],
+  "ls": {}
+ },
+ "L1_leftClick3": {
+  "rail": 244,
+  "center": 668,
+  "panel": 248,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "lh": [
+   520,
+   0,
+   8,
+   900
+  ],
+  "ls": {}
+ },
+ "L1_rightClick": {
+  "rail": 244,
+  "center": 668,
+  "panel": 248,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "lh": [
+   520,
+   0,
+   8,
+   900
+  ],
+  "ls": {}
+ },
+ "L1_leftClickTop": {
+  "rail": 244,
+  "center": 668,
+  "panel": 248,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "lh": [
+   520,
+   0,
+   8,
+   900
+  ],
+  "ls": {}
+ },
+ "L1_dblLeft": {
+  "rail": 244,
+  "center": 668,
+  "panel": 248,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "lh": [
+   520,
+   0,
+   8,
+   900
+  ],
+  "ls": {}
+ },
+ "drag100": {
+  "rail": 344,
+  "center": 568,
+  "panel": 248,
+  "railStyle": "calc(344px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "lh": [
+   620,
+   0,
+   8,
+   900
+  ],
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "344"
+  }
+ },
+ "dragAndReturn": {
+  "rail": 344,
+  "center": 568,
+  "panel": 248,
+  "railStyle": "calc(344px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "lh": [
+   620,
+   0,
+   8,
+   900
+  ],
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "344"
+  }
+ },
+ "dragFromTopRightHalf": {
+  "rail": 380,
+  "center": 532,
+  "panel": 248,
+  "railStyle": "calc(380px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "lh": [
+   656,
+   0,
+   8,
+   900
+  ],
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "380"
+  }
+ }
+}

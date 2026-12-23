@@ -1,0 +1,60 @@
+{
+ "state": {
+  "room": true,
+  "focus": true
+ },
+ "focus": {
+  "rows": [
+   "div[data-monitor-rail-header data-window-drag] \"Bo 281,0,244,111",
+   "header[data-window-drag data-room-focus-header=cha 525,0,916,47"
+  ],
+  "swallowed": [],
+  "probes": {
+   "lhL_top": false,
+   "lhR_top": false,
+   "lhR_y2": false,
+   "lhR_y60": false,
+   "lhR_mid": false,
+   "railJustLeft": true,
+   "centerJustRight": true
+  }
+ },
+ "roomAfterBack": {
+  "rows": [
+   "div[data-monitor-rail-header data-window-drag] \"Bo 281,0,244,111",
+   "header[data-window-drag] \"测试组组设置?甲仅接收组上下文成员 1\" 525,0,916,77"
+  ],
+  "swallowed": [],
+  "probes": {
+   "lhL_top": false,
+   "lhR_top": false,
+   "lhR_y2": false,
+   "lhR_y60": false,
+   "lhR_mid": false,
+   "railJustLeft": true,
+   "centerJustRight": true
+  }
+ },
+ "botView": {
+  "room": false,
+  "headers": [
+   true
+  ]
+ },
+ "botChat": {
+  "rows": [
+   "div[data-monitor-rail-header data-window-drag] \"Bo 281,0,244,111",
+   "header[data-window-drag] \"乙ws仅此会话设置⋯待入组加入组\" 525,0,916,79"
+  ],
+  "swallowed": [],
+  "probes": {
+   "lhL_top": false,
+   "lhR_top": false,
+   "lhR_y2": false,
+   "lhR_y60": false,
+   "lhR_mid": false,
+   "railJustLeft": true,
+   "centerJustRight": true
+  }
+ }
+}
