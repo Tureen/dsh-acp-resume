@@ -177,6 +177,43 @@ async function flushAsync(ms = 40): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, ms))
 }
 
+/**
+ * Poll until `pred` holds (or 8s). Fixed sleeps made this suite flaky on slow CI: the room log is
+ * written by the Bot's own turn, which can land well after the caller's `flushAsync(140)`.
+ */
+async function until(pred: () => boolean, what: string, timeoutMs = 8_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!pred()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for: ${what}`)
+    await new Promise(resolve => setTimeout(resolve, 15))
+  }
+}
+
+/**
+ * Wait for the wake count AND for every woken chat to settle. `wakesBySession` ticks at `prompt()`
+ * entry; the policy evaluation, pending handoff and room trace all land at *settlement*, which on a
+ * slow CI box trails the wake by an unbounded amount. A fixed sleep after the wake is what made this
+ * suite flaky (run 51241710366).
+ */
+async function untilWakesSettled(pool: AcpSessionPool, wakesBySession: Map<string, number>, expect: Record<string, number>): Promise<void> {
+  await until(() => Object.entries(expect).every(([sid, n]) => wakesBySession.get(sid) === n), `wakes ${JSON.stringify(expect)}`)
+  // Then wait until NO chat in the pool is in flight and the wake total stops growing. Do NOT derive
+  // chatIds from the `rem-N` keys — those are remoteSessionIds, not chatIds (an earlier version of this
+  // helper fabricated `chat-<rem-N>` and therefore waited for nothing). A settle can wake the next hop
+  // or drain a queue, so require two consecutive quiet polls.
+  const anyInFlight = () => pool.listChats().some(c => c.inFlight !== undefined)
+  const total = () => [...wakesBySession.values()].reduce((a, b) => a + b, 0)
+  await until(() => !anyInFlight(), 'no chat in flight')
+  let stable = 0
+  let last = total()
+  while (stable < 2) {
+    await flushAsync(20)
+    if (!anyInFlight() && total() === last) stable += 1
+    else { stable = 0; last = total() }
+  }
+  await until(() => !anyInFlight(), 'no chat in flight (after quiet)')
+}
+
 function makePoolWithBridge(
   dir: string,
   onPrompt: (
@@ -306,7 +343,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
 
       // Mutation ① (2.3.2 D174 revision): configured A→B auto-approves unconditionally on settle (zero presence required)!
       await pool.postToGroupRoom(group.id, '@架构师 出一版方案')
-      await flushAsync(80)
+      await untilWakesSettled(pool, wakesBySession, { 'rem-2': 1 })
 
       expect(wakesBySession.get('rem-2')).toBe(1)
       const proj1 = pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
@@ -333,7 +370,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
 
       // Second consecutive auto-handoff aggregates count=2 cleanly with zero presence call!
       await pool.postToGroupRoom(group.id, '@架构师 再出第二版')
-      await flushAsync(80)
+      await untilWakesSettled(pool, wakesBySession, { 'rem-2': 2 })
 
       expect(wakesBySession.get('rem-2')).toBe(2)
       expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
@@ -343,7 +380,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       // Mutation ⑧: unconfigured reverse pair B→A MUST ask and persist `autoReason: 'no-policy'`!
       mode = 'b-to-a'
       await pool.postToGroupRoom(group.id, '@构建师 发起反向交接')
-      await flushAsync(80)
+      await untilWakesSettled(pool, wakesBySession, { 'rem-1': 2 })
 
       expect(wakesBySession.get('rem-1')).toBe(2) // no extra wake for A
       const pendingRev = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
@@ -475,7 +512,12 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       scenario = 'chain-4'
       setPolicies(2)
       await pool.postToGroupRoom(group.id, '@BotA 开始链式协作')
-      await flushAsync(140)
+      // Wait for the chain to reach D's proposal (or the 3rd-hop block), not a fixed 140ms.
+      await until(
+        () => pool.getGroupDomain(group.id).handoffs.some(h => h.targetChatId === chatD),
+        'C→D handoff proposal',
+      )
+      await flushAsync(40) // let the policy evaluation settle
 
       expect(wakesBySession.get('rem-2')).toBe(1) // B woken
       expect(wakesBySession.get('rem-3')).toBe(1) // C woken
@@ -491,7 +533,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       // Mutation ⑫a: maxAutoHops = 1 → ONLY hop 1 (A→B) auto-approved; hop 2 (B→C) asks!
       setPolicies(1)
       await pool.postToGroupRoom(group.id, '@BotA 测 1 跳上限')
-      await flushAsync(140)
+      await untilWakesSettled(pool, wakesBySession, { 'rem-2': 2 })
 
       expect(wakesBySession.get('rem-2')).toBe(2) // B woken
       expect(wakesBySession.get('rem-3')).toBe(1) // C NOT woken again!
@@ -504,7 +546,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       // Mutation ⑫b: maxAutoHops = 3 → hops 1, 2, 3 (A→B→C→D) auto-approved; hop 4 (D→E) asks!
       setPolicies(3)
       await pool.postToGroupRoom(group.id, '@BotA 测 3 跳上限')
-      await flushAsync(180)
+      await untilWakesSettled(pool, wakesBySession, { 'rem-2': 3 })
 
       expect(wakesBySession.get('rem-2')).toBe(3)
       expect(wakesBySession.get('rem-3')).toBe(2)
@@ -520,7 +562,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       scenario = 'risk'
       setPolicies(2)
       await pool.postToGroupRoom(group.id, '@BotA 触发高危交接')
-      await flushAsync(80)
+      await untilWakesSettled(pool, wakesBySession, { 'rem-2': 3 })
 
       expect(wakesBySession.get('rem-2')).toBe(3) // B NOT woken!
       const pendingRisk = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
@@ -541,7 +583,7 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       })
       const aWakesBeforeCycle = wakesBySession.get('rem-1') ?? 0
       await pool.postToGroupRoom(group.id, '@BotA 触发环路测试')
-      await flushAsync(160)
+      await untilWakesSettled(pool, wakesBySession, { 'rem-2': 4 })
 
       expect(wakesBySession.get('rem-2')).toBe(4) // B woken
       expect(wakesBySession.get('rem-3')).toBe(3) // C woken
@@ -615,9 +657,13 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       // Mutation ⑨a (2.3.2): Target B is currently busy → policy approves & queues onto D168 queue (NO bounce to pending, NO auto-handoff-failed); delivers once B settles!
       holdB = () => {}
       await pool.postToGroupRoom(group.id, '@执行者 先占住会话')
-      await flushAsync(20)
+      // B must be IN its (held) turn before the handoff is proposed, else there is nothing busy to queue behind.
+      await until(() => pool.listChats().find(c => c.chatId === chatB)?.inFlight !== undefined, 'B in flight (held)')
       await pool.postToGroupRoom(group.id, '@策划 趁执行者忙碌发起交接')
-      await flushAsync(80)
+      // The proposing side settles → policy approves → queues onto B's D168 queue. B stays held, so
+      // "wait for pool idle" is wrong here; wait for the queue entry itself.
+      const queuedForB = () => pool.listChats().find(c => c.chatId === chatB)?.queuedSends ?? []
+      await until(() => queuedForB().some(q => q.reason === 'handoff-target-busy'), 'handoff queued behind busy B')
 
       const busyDomain = pool.getGroupDomain(group.id)
       expect(busyDomain.handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
@@ -630,14 +676,23 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       const releaseB = holdB
       holdB = undefined
       releaseB?.()
-      await flushAsync(100)
+      await untilWakesSettled(pool, wakesBySession, { 'rem-2': 2 })
       expect(wakesBySession.get('rem-2')).toBe(2)
       expect(pool.listChats().find(c => c.chatId === chatB)?.queuedSends ?? []).toHaveLength(0)
 
       // Mutation ⑨b: Async wake rejection → rolls handoff back to `pending` + `auto-handoff-failed` notice!
       failBAsync = true
       await pool.postToGroupRoom(group.id, '@策划 触发异步唤醒失败')
-      await flushAsync(100)
+      // Async wake rejection lands at the target's failed settle: pending rollback + notice. B's wake
+      // rejects, so neither wake count nor pool-idle is the right signal — wait for the rollback itself.
+      await until(
+        () => {
+          const d = pool.getGroupDomain(group.id)
+          return d.handoffs.some(h => h.state === 'pending' && h.approvalMode === 'manual')
+            && d.attentionNotices.some(n => n.kind === 'auto-handoff-failed')
+        },
+        'async wake failure rolled back to pending + notice',
+      )
 
       const failDomain = pool.getGroupDomain(group.id)
       const rolledBack = failDomain.handoffs.filter(h => h.state === 'pending')
