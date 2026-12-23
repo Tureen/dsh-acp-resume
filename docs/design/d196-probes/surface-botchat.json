@@ -1,0 +1,72 @@
+{
+ "botChat": {
+  "rows": [
+   {
+    "d": "div[data-monitor-rail-header data-window-drag] \"Bot 群组插件设置 ↗0 运行中2 个 Bot\"",
+    "rect": [
+     281,
+     0,
+     244,
+     111
+    ]
+   },
+   {
+    "d": "header[data-window-drag] \"甲ws仅此会话设置⋯待入组加入组\"",
+    "rect": [
+     525,
+     0,
+     915,
+     79
+    ]
+   }
+  ],
+  "swallowed": [
+   {
+    "d": "div[role=separator aria-label=拖动调整左侧列表宽度（双击恢复默认） data-pane-resize-handle=left data-window-drag-exclude] \"\"",
+    "rect": [
+     521,
+     0,
+     8,
+     900
+    ],
+    "swallowedSamples": [
+     [
+      527,
+      2
+     ]
+    ]
+   }
+  ]
+ },
+ "botChatPopover": {
+  "swallowed": [
+   {
+    "d": "div[role=separator aria-label=拖动调整左侧列表宽度（双击恢复默认） data-pane-resize-handle=left data-window-drag-exclude] \"\"",
+    "rect": [
+     521,
+     0,
+     8,
+     900
+    ],
+    "swallowedSamples": [
+     [
+      527,
+      2
+     ]
+    ]
+   }
+  ],
+  "popRect": [
+   1087,
+   38,
+   301,
+   42
+  ],
+  "headerRect": [
+   525,
+   0,
+   915,
+   79
+  ]
+ }
+}

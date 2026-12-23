@@ -1,0 +1,131 @@
+{
+ "geo": {
+  "root": [
+   280,
+   0,
+   1000,
+   824
+  ],
+  "rail": [
+   280,
+   0,
+   245,
+   824
+  ],
+  "railHeader": [
+   280,
+   0,
+   244,
+   111
+  ],
+  "handle": [
+   521,
+   0,
+   8,
+   824
+  ],
+  "detail": [
+   525,
+   0,
+   756,
+   824
+  ],
+  "band": [
+   525,
+   0,
+   756,
+   44
+  ]
+ },
+ "res": {
+  "rows": [
+   {
+    "d": "div[data-monitor-rail-header data-window-drag] \"Bot 群组插件设置 ↗0 运行中0 个 Bot\"",
+    "rect": [
+     281,
+     0,
+     244,
+     111
+    ]
+   },
+   {
+    "d": "div[data-window-drag data-monitor-empty-drag-band] \"\"",
+    "rect": [
+     525,
+     0,
+     755,
+     44
+    ]
+   }
+  ],
+  "swallowed": [
+   {
+    "d": "div[role=separator aria-label=拖动调整左侧列表宽度（双击恢复默认） data-pane-resize-handle=left data-window-drag-exclude] \"\"",
+    "rect": [
+     521,
+     0,
+     8,
+     824
+    ],
+    "swallowedSamples": [
+     [
+      527,
+      2
+     ]
+    ]
+   }
+  ],
+  "probes": {
+   "handleLeftHalfTop": {
+    "at": [
+     519,
+     20
+    ],
+    "drag": true,
+    "top": "div[data-monitor-rail-header data-window-drag] \"Bot 群组插件设置 ↗0 运行中0 个 Bot\""
+   },
+   "handleRightHalfTop": {
+    "at": [
+     523,
+     20
+    ],
+    "drag": false,
+    "top": "div[role=separator aria-label=拖动调整左侧列表宽度（双击恢复默认） data-pane-resize-handle=left data-window-drag-exclude] \"\""
+   },
+   "handleMid": {
+    "at": [
+     523,
+     400
+    ],
+    "drag": false,
+    "top": "div[role=separator aria-label=拖动调整左侧列表宽度（双击恢复默认） data-pane-resize-handle=left data-window-drag-exclude] \"\""
+   },
+   "bandMiddle": {
+    "at": [
+     825,
+     20
+    ],
+    "drag": true,
+    "top": "div[data-window-drag data-monitor-empty-drag-band] \"\""
+   },
+   "railTitle": {
+    "at": [
+     310,
+     22
+    ],
+    "drag": true,
+    "top": "h1[data-monitor-rail-title] \"Bot 群组\""
+   },
+   "below44": {
+    "at": [
+     825,
+     60
+    ],
+    "drag": false,
+    "top": "div[data-monitor-detail-empty] \"Bot 群组创建 Bot命名、设职责与后端，跨对\""
+   }
+  },
+  "vw": 1280,
+  "vh": 824
+ }
+}

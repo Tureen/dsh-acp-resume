@@ -1,0 +1,106 @@
+{
+ "W1440": {
+  "root": 1160,
+  "rail": 381,
+  "center": 359,
+  "panel": 420,
+  "railStyle": "calc(380px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "420px",
+  "compactAttr": null,
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "380",
+   "acp-resume:workbench:right-pane-width:v1": "420"
+  }
+ },
+ "W1300": {
+  "root": 1020,
+  "rail": 381,
+  "center": 359,
+  "panel": 280,
+  "railStyle": "calc(380px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "280px",
+  "compactAttr": null,
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "380",
+   "acp-resume:workbench:right-pane-width:v1": "420"
+  }
+ },
+ "W1100": {
+  "root": 820,
+  "rail": 221,
+  "center": 359,
+  "panel": 240,
+  "railStyle": "calc(220px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "240px",
+  "compactAttr": null,
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "380",
+   "acp-resume:workbench:right-pane-width:v1": "420"
+  }
+ },
+ "W1000": {
+  "root": 944,
+  "rail": 345,
+  "center": 359,
+  "panel": 240,
+  "railStyle": "calc(344px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "240px",
+  "compactAttr": null,
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "380",
+   "acp-resume:workbench:right-pane-width:v1": "420"
+  }
+ },
+ "W960": {
+  "root": 904,
+  "rail": 305,
+  "center": 359,
+  "panel": 240,
+  "railStyle": "calc(304px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "240px",
+  "compactAttr": null,
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "380",
+   "acp-resume:workbench:right-pane-width:v1": "420"
+  }
+ },
+ "W900": {
+  "root": 844,
+  "rail": 245,
+  "center": 359,
+  "panel": 240,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "240px",
+  "compactAttr": null,
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "380",
+   "acp-resume:workbench:right-pane-width:v1": "420"
+  }
+ },
+ "W800": {
+  "root": 744,
+  "rail": 201,
+  "center": 303,
+  "panel": 240,
+  "railStyle": "calc(200px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "240px",
+  "compactAttr": null,
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "380",
+   "acp-resume:workbench:right-pane-width:v1": "420"
+  }
+ },
+ "W1440b": {
+  "root": 1160,
+  "rail": 381,
+  "center": 359,
+  "panel": 420,
+  "railStyle": "calc(380px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "420px",
+  "compactAttr": null,
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "380",
+   "acp-resume:workbench:right-pane-width:v1": "420"
+  }
+ }
+}

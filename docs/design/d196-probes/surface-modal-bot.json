@@ -1,0 +1,57 @@
+{
+ "state": {
+  "room": true,
+  "dlg": 0
+ },
+ "modal": {
+  "swallowed": [],
+  "dialogRect": [
+   500,
+   124,
+   440,
+   651
+  ],
+  "inRoot": false
+ },
+ "bot": {
+  "rows": [
+   {
+    "d": "div[data-monitor-rail-header data-window-drag] \"Bot 群组插件设置 ↗0 运行中2 个 Bot\"",
+    "rect": [
+     281,
+     0,
+     244,
+     111
+    ]
+   },
+   {
+    "d": "div[data-window-drag data-monitor-empty-drag-band] \"\"",
+    "rect": [
+     525,
+     0,
+     915,
+     44
+    ]
+   }
+  ],
+  "swallowed": [
+   {
+    "d": "div[role=separator aria-label=拖动调整左侧列表宽度（双击恢复默认） data-pane-resize-handle=left data-window-drag-exclude] \"\"",
+    "rect": [
+     521,
+     0,
+     8,
+     900
+    ],
+    "swallowedSamples": [
+     [
+      527,
+      2
+     ]
+    ]
+   }
+  ],
+  "headers": [],
+  "lhMax": "380"
+ }
+}

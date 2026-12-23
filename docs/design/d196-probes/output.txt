@@ -1,0 +1,22 @@
+# mutations vs d195 + client.spec.tsx; FULL = 存活者跑全量
+FULL m02-default-squeeze-off SURVIVED
+FULL m03-ratio-cap-off SURVIVED
+FULL m05-no-right-left-cap-off SURVIVED
+FULL m06-default-left-cap-off SURVIVED
+FULL m07-left-drag-static-max SURVIVED
+FULL m08-right-drag-static-max SURVIVED
+FULL m09-clearance-ignored SURVIVED
+FULL m11-compact-override-off SURVIVED
+FULL m12-gone-band-off KILLED
+FULL m17-anchor-exclude-off SURVIVED
+FULL m18-lost-capture-noop SURVIVED
+FULL m19-right-step-measured-off SURVIVED
+FULL m20-body-style-restore-off SURVIVED
+FULL m22-empty-band-always SURVIVED
+(相关套件内杀:m01 m04 m10 m13 m14 m15 m16 m21)
+
+# 全量:
+ Test Files  185 passed (185)
+      Tests  1771 passed (1771)
+静态门禁 typecheck:client / check:client-style / check:compatibility 均 exit 0;run.ts 0 行差异
+包:dsh-acp-resume-2.3.5.tgz shasum 25fa0fb859022547fb735b7693d85e9f8a69f22b,隔离 DSH 0.3.0-rc.2 web,osascript 真实 0 次

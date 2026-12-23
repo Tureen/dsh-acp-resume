@@ -1,0 +1,169 @@
+{
+ "geo": {
+  "iw": 1440,
+  "root": [
+   281,
+   0,
+   1160,
+   900
+  ],
+  "rail": [
+   281,
+   0,
+   245,
+   900
+  ],
+  "room": [
+   525,
+   0,
+   915,
+   900
+  ],
+  "panel": [
+   1192,
+   47,
+   248,
+   854
+  ],
+  "center": 667,
+  "lh": [
+   521,
+   0,
+   8,
+   900
+  ],
+  "rh": [
+   1188,
+   47,
+   8,
+   854
+  ],
+  "header": [
+   525,
+   0,
+   915,
+   47
+  ],
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "aria": {
+   "l": [
+    "244",
+    "380"
+   ],
+   "r": [
+    null,
+    "556"
+   ]
+  },
+  "ls": {},
+  "compact": null
+ },
+ "res": {
+  "rows": [
+   {
+    "d": "div[data-monitor-rail-header data-window-drag] \"Bot 群组插件设置 ↗0 运行中2 个 Bot\"",
+    "rect": [
+     281,
+     0,
+     244,
+     111
+    ]
+   },
+   {
+    "d": "header[data-window-drag] \"测试组组设置\"",
+    "rect": [
+     525,
+     0,
+     915,
+     47
+    ]
+   }
+  ],
+  "swallowed": [
+   {
+    "d": "div[role=separator aria-label=拖动调整左侧列表宽度（双击恢复默认） data-pane-resize-handle=left data-window-drag-exclude] \"\"",
+    "rect": [
+     521,
+     0,
+     8,
+     900
+    ],
+    "swallowedSamples": [
+     [
+      527,
+      2
+     ]
+    ]
+   }
+  ],
+  "probes": {
+   "lhLeftHalfTop": {
+    "at": [
+     523,
+     20
+    ],
+    "drag": false,
+    "top": "div[role=separator aria-label=拖动调整左侧列表宽度（双击恢复默认） data-pane-resize-handle=left data-window-drag-exclude] \"\""
+   },
+   "lhRightHalfTop": {
+    "at": [
+     527,
+     20
+    ],
+    "drag": true,
+    "top": "div[role=separator aria-label=拖动调整左侧列表宽度（双击恢复默认） data-pane-resize-handle=left data-window-drag-exclude] \"\""
+   },
+   "lhRightHalfBelow": {
+    "at": [
+     527,
+     300
+    ],
+    "drag": false,
+    "top": "div[role=separator aria-label=拖动调整左侧列表宽度（双击恢复默认） data-pane-resize-handle=left data-window-drag-exclude] \"\""
+   },
+   "roomTitle": {
+    "at": [
+     565,
+     20
+    ],
+    "drag": true,
+    "top": "h2[data-room-title] \"测试组\""
+   },
+   "roomHeaderBlank": {
+    "at": [
+     1025,
+     20
+    ],
+    "drag": true,
+    "top": "div \"测试组\""
+   },
+   "rhMid": {
+    "at": [
+     1192,
+     300
+    ],
+    "drag": false,
+    "top": "div[role=separator aria-label=拖动调整右侧共享域宽度（双击恢复默认） data-pane-resize-handle=right data-window-drag-exclude] \"\""
+   },
+   "rhTopEdge": {
+    "at": [
+     1192,
+     48
+    ],
+    "drag": false,
+    "top": "div[role=separator aria-label=拖动调整右侧共享域宽度（双击恢复默认） data-pane-resize-handle=right data-window-drag-exclude] \"\""
+   },
+   "btn:组设置": {
+    "at": [
+     1386,
+     24
+    ],
+    "drag": false,
+    "top": "button[aria-label=打开组设置与成员管理 data-room-settings] \"组设置\""
+   }
+  },
+  "vw": 1440,
+  "vh": 900
+ }
+}

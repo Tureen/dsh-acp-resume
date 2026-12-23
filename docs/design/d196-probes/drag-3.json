@@ -1,0 +1,107 @@
+{
+ "G_dblLeft": {
+  "rail": 245,
+  "center": 495,
+  "panel": 420,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "420px",
+  "ls": {
+   "acp-resume:workbench:right-pane-width:v1": "420"
+  }
+ },
+ "G_dblRight": {
+  "rail": 245,
+  "center": 667,
+  "panel": 248,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "ls": {}
+ },
+ "H_leftArrowRight": {
+  "rail": 261,
+  "center": 651,
+  "panel": 248,
+  "railStyle": "calc(260px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "260"
+  }
+ },
+ "H_leftShiftArrowLeft": {
+  "rail": 213,
+  "center": 630,
+  "panel": 317,
+  "railStyle": "calc(212px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "clamp(288px, 22vw, 400px)",
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "212"
+  }
+ },
+ "H_leftHome": {
+  "rail": 245,
+  "center": 667,
+  "panel": 248,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "ls": {}
+ },
+ "H_rightArrowLeft": {
+  "rail": 245,
+  "center": 651,
+  "panel": 264,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "264px",
+  "ls": {
+   "acp-resume:workbench:right-pane-width:v1": "264"
+  }
+ },
+ "H_rightHome": {
+  "rail": 245,
+  "center": 667,
+  "panel": 248,
+  "railStyle": "calc(244px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "ls": {}
+ },
+ "I_leftClick1": {
+  "rail": 246,
+  "center": 666,
+  "panel": 248,
+  "railStyle": "calc(245px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "245"
+  }
+ },
+ "I_leftClick2": {
+  "rail": 247,
+  "center": 665,
+  "panel": 248,
+  "railStyle": "calc(246px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "246"
+  }
+ },
+ "I_leftClick3": {
+  "rail": 248,
+  "center": 664,
+  "panel": 248,
+  "railStyle": "calc(247px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "247"
+  }
+ },
+ "I_rightClick": {
+  "rail": 248,
+  "center": 664,
+  "panel": 248,
+  "railStyle": "calc(247px + var(--dsh-frame-leading-clearance, 0px))",
+  "panelStyle": "248px",
+  "ls": {
+   "acp-resume:workbench:left-pane-width:v1": "247",
+   "acp-resume:workbench:right-pane-width:v1": "248"
+  }
+ }
+}
