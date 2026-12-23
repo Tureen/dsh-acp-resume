@@ -1,0 +1,86 @@
+# probes-a (D188 15 组 + N10 + LP1–LP6) @ e3b817e
+P1 {"round1":[{"id":"ho-d42835156353","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-84f1726e7465","edge":"B→A","state":"approved","why":null,"hop":1,"task":"T-1"},{"id":"ho-0bb5a03084d3","edge":"A→B","state":"approved","why":null,"hop":2,"task":"T-1"},{"id":"ho-b2a63c6781b8","edge":"B→A","state":"pending","why":"loop-detected","hop":3,"task":"T-1"}],"approve1":"ok","round2":[{"id":"ho-f233c049f464","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-a3a907ad3bdf","edge":"B→A","state":"approved","why":null,"hop":1,"task":"T-1"},{"id":"ho-a1d1d04e4829","edge":"A→B","state":"approved","why":null,"hop":2,"task":"T-1"},{"id":"ho-d224308d6087","edge":"B→A","state":"pending","why":"loop-detected","hop":3,"task":"T-1"}],"approve2":"ok","round3":[{"id":"ho-47f58d14c288","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-9c024eee0f08","edge":"B→A","state":"approved","why":null,"hop":1,"task":"T-1"},{"id":"ho-d281e5e99ef9","edge":"A→B","state":"approved","why":null,"hop":2,"task":"T-1"},{"id":"ho-580397bfdeca","edge":"B→A","state":"pending","why":"loop-detected","hop":3,"task":"T-1"}],"approvals":["A→B:policy1","B→A:policy2","A→B:policy3","B→A:user","A→B:policy1","B→A:policy2","A→B:policy3","B→A:user","A→B:policy1","B→A:policy2","A→B:policy3"]}
+P2 {"before":[{"id":"ho-08646cd5aeb0","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-50cc8d3adb02","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-d61c9175f958","edge":"C→D","state":"approved","why":null,"hop":2,"task":null},{"id":"ho-85b403246625","edge":"D→E","state":"pending","why":"max-hops","hop":3,"task":null}],"approve":"NO-PENDING C→D","after":[],"approvals":["A→B:policy1","B→C:policy2","C→D:policy3"],"bSecondWakeChain":"Handoff chain: A -> B"}
+P3a {"mid":[{"id":"ho-80490d4de670","edge":"C→B","state":"pending","why":"no-policy","hop":0,"task":"T-2"},{"id":"ho-553dffd94c8e","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"}],"after":[{"id":"ho-efc63db2d604","edge":"B→A","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-a8c24662496e","edge":"A→B","state":"approved","why":null,"hop":1,"task":"T-1"}],"approvals":["A→B:policy1","C→B:user","B→A:policy1","A→B:policy2"]}
+P3b {"mid":[{"id":"ho-e27da432b39b","edge":"A→B","state":"approved","why":null,"hop":0,"task":"T-1"},{"id":"ho-2322a8e2a64c","edge":"C→D","state":"pending","why":"no-policy","hop":0,"task":"T-2"}],"after":[{"id":"ho-ae7bbfa3b95b","edge":"D→B","state":"approved","why":null,"hop":0,"task":"T-2"},{"id":"ho-971d443e3cbe","edge":"B→A","state":"approved","why":null,"hop":1,"task":"T-1"}],"approvals":["A→B:policy1","C→D:user","D→B:policy1","B→A:policy2"]}
+P5 {"failedReplyHasHandoff":"policy","retriedReplyHandoff":{"handoffId":"ho-0e4d2338b724","sourceReplySeq":4,"fromChatId":"chat-067ca22f-912c-4788-bcd0-83fedda4b960","fromName":"A","targetChatId":"chat-4d91704a-f95e-49a0-8111-bc8a2fd49b72","approvedAt":1798006982926,"by":"policy","policyId":"p-A-B","hops":1,"maxAutoHops":3},"before":[{"id":"ho-0e4d2338b724","edge":"A→B","state":"approved","why":null,"hop":0,"task":null}],"after":[{"id":"ho-23e6f12b449f","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-77e449dc0f68","edge":"C→A","state":"pending","why":"loop-detected","hop":2,"task":null}],"approvals":["A→B:policy1","B→C:policy2"]}
+P6 {"r1":[{"id":"ho-2096c10a55a8","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-3c098b2be49f","edge":"B→A","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-5dd5cbef529b","edge":"A→B","state":"approved","why":null,"hop":2,"task":null},{"id":"ho-2e1c0c570243","edge":"B→C","state":"pending","why":"risk-flagged","hop":3,"task":null}],"after":[],"approvals":["A→B:policy1","B→A:policy2","A→B:policy3"]}
+P7 {"steered":1,"woken":0,"hos":[{"id":"ho-9834476e2bb5","edge":"A→B","state":"approved","why":null,"hop":0,"task":null},{"id":"ho-d72ba1c9fb55","edge":"B→C","state":"approved","why":null,"hop":1,"task":null},{"id":"ho-73d1245cb0bb","edge":"C→D","state":"approved","why":null,"hop":2,"task":null}],"approvals":["A→B:policy1","B→C:policy2","C→D:policy3"]}
+L use {"before":[{"edge":"A→B","state":"approved","why":null,"hop":0},{"edge":"B→A","state":"approved","why":"loop-detected","hop":1},{"edge":"A→B","state":"pending","why":"loop-detected","hop":2}],"after":[{"edge":"B→A","state":"approved","why":null,"hop":0},{"edge":"A→B","state":"approved","why":null,"hop":1},{"edge":"B→A","state":"approved","why":null,"hop":2},{"edge":"A→B","state":"pending","why":"loop-detected","hop":3}],"approvals":["A→B:policy1","B→A:user2","A→B:user","B→A:policy1","A→B:policy2","B→A:policy3"]}
+N1 {"storedPairCaps":[3,3,3,3],"groupCap":null,"edges":["A→B:auto","B→C:auto","C→D:auto","D→E:ASK(max-hops)"]}
+N2 {"legacyRun":["A→B:auto","B→C:auto","C→D:auto","D→E:ASK(no-policy)"],"sliderInitial":"3","capsAfterOneClick":["A→B:2","B→C:2","C→D:2","D→E:3"],"secondRun":["A→B:auto","B→C:auto","C→D:auto","D→E:ASK(max-hops)"]}
+N3 {"round1":["A→B:auto","B→A:auto","A→B:auto","B→A:ASK(loop-detected)"],"afterAllow":["A→B:auto","B→A:auto","A→B:auto","B→A:ASK(loop-detected)"],"approvals":["A→B:policy1","B→A:policy2","A→B:policy3","B→A:user","A→B:policy1","B→A:policy2","A→B:policy3"]}
+N4 {"edges":["A→B:auto","B→A:ASK(no-policy)"],"cardText":"为什么问你：未配置该对子的自动规则以后自动","quickEnableButton":true}
+N5 {"hub":["A→B:auto","B→A:auto","A→C:auto","C→A:auto","A→B:auto","B→A:ASK(loop-detected)"],"triangleish":["A→B:auto","B→C:auto","C→B:auto","B→A:auto","A→B:auto"]}
+N6 {"edges":["A→B:auto","B→A:ASK(max-hops)"],"pendingCard":[{"hop":1,"max":1}],"validation":{"0":"ERR gateway/bad-request","4":"OK→4","6":"OK→6","7":"ERR gateway/bad-request","2.5":"ERR gateway/bad-request","str3":"ERR gateway/bad-request","null":"ERR gateway/bad-request","NaN":"ERR gateway/bad-request"},"persisted":4}
+N7 {"mid":["C→B:ASK(no-policy)","A→B:auto"],"after":["B→A:auto","A→B:auto"],"approvals":["A→B:policy1","C→B:user","B→A:policy1","A→B:policy2"]}
+N8 {"round":["C→B:ASK(no-policy)","A→B:auto","B→A:auto","A→B:auto"],"afterApproveT2":["B→A:ASK(loop-detected)"],"approvals":["A→B:policy1","B→A:policy2","A→B:policy3","C→B:user"]}
+N9 {"require-approval":{"stored":["auto-when-viewing/true","require-approval/true"],"edges":["A→B:auto","B→A:ASK(require-approval)"],"card":"为什么问你：该对子已设为手动审批","button":false},"disabled":{"stored":["auto-when-viewing/true","auto-when-viewing/false"],"edges":["A→B:auto","B→A:ASK(no-policy)"],"card":"为什么问你：未配置该对子的自动规则以后自动","button":true}}
+N10 {"edges":["A→B:auto","B→C:auto","C→A:ASK(loop-detected)"],"card":"为什么问你：A → B → C → A 成环"}
+LP1 {"edges":["A→B:auto","B→C:auto","C→D:auto","D→B:ASK(loop-detected)"],"card":"为什么问你：B → C → D → B 成环","path":["B","C","D","B"]}
+LP2 {"edges":["A→B:auto","B→A:auto","A→B:auto","B→A:ASK(loop-detected)"],"card":"为什么问你：A → B → A 成环","path":["A","B","A"]}
+LP3 {"mid":["A→B:auto","E→C:ASK(no-policy)","B→C:auto"],"after":["C→A:ASK(loop-detected)"],"card":"为什么问你：A → C → A 成环","path":null}
+LP4 {"before":["A","B","C","A"],"afterRenameCard":"为什么问你：A → B → C → A 成环","afterRestartPath":["A","B","C","A"]}
+LP5 {"long":{"n":16,"maxLen":3,"sample":["N0","N1","N2"]},"one":null,"mixed":{"n":2,"maxLen":1,"sample":["A","B"]},"hugeName":{"n":2,"maxLen":65,"sample":["A","xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"]}}
+LP6 {"appendWrote":{"n":16,"allStr":true,"maxLen":65},"parsedHandWritten":{"n":16,"allStr":true,"maxLen":65}}
+
+# probes-b (D191 组) @ e3b817e
+G1 {"rec":["一:R1","二:-","三:R2","四:-","五:CLEARED","六:-","B一:-"],"renameKeepsVersion":true}
+G2 {"rules-then-standalone":{"join":"taken-over","sameChat":true,"firstGroupTurn":"R1","secondGroupTurn":"-"},"standalone-then-rules":{"join":"taken-over","sameChat":true,"firstGroupTurn":"R1","secondGroupTurn":"-"}}
+G3 {"firstTurn":{"agreements":true,"profile":false},"afterReset":{"newSid":"rem-3","agreements":true,"profile":false}}
+G4 {"beforeRestart":"R1","afterRestartUnchanged":"R1","afterRestartChanged":"R2","persisted":"规则 R2"}
+G5 {"edges":["A→B:auto"],"bGotAgreements":"R1"}
+G6 {"guestUpdate":"ERR acp-resume/workbench-forbidden acp-resume: workbench action requires an authenticated owner","guestPin":"ERR acp-resume/workbench-forbidden acp-resume: workbench action requires an authenticated owner","pinAsk":["OK","- 用方案二"],"pinDup":["OK",true],"pinCRLFctrl":["OK","- 用方案二\n- 第一行 第二行"],"pinWithMention":["OK","- 用方案二\n- 第一行 第二行\n- @A ↩ 回复你的提问: 问题Q 答案Z"],"ascii2048":"OK","ascii2049":"ERR  acp-resume: group rules (2049 bytes) exceed the 2048-byte li","cjk682":"OK","cjk683":"ERR  acp-resume: group rules (2049 bytes) exceed the 2048-byte li","pinOverflow":["ERR gateway/bad-request acp-resume: group rules (2055 bytes) exceed the 2048-byte li",680],"panelBadType":"ERR gateway/bad-request acp-resume: groupRules must be a string or null","groupToolCount":16,"botPinTool":"unknown tool: pin_group_rule","botBoardRules":"unexpected parameter \"groupRules\"","noWake":true,"aStillLive":true}
+T1 {"ids":{"a":"T-1","b":"T-2","c":"T-3"},"r":{"a=create 设计 todo":"OK T-1","b=create 复验 blocked on a":"OK T-2","c=create 合并 blocked on b":"OK T-3","a blocked on b (2-cycle)":"ERR circular task prerequisite detected via blockedOn (T-1 -> T-2 -> T-1)","a blocked on c (3-cycle)":"ERR circular task prerequisite detected via blockedOn (T-1 -> T-3 -> T-2 -> T-1)","a blocked on \"合并\" (3-cycle by title)":"ERR circular task prerequisite detected via blockedOn (T-1 -> T-3 -> T-2 -> T-1)","a blocked on \" \" + c.toLowerCase()":"ERR circular task prerequisite detected via blockedOn (T-1 -> T-3 -> T-2 -> T-1)","self by next id":"ERR task T-4 cannot depend on itself via blockedOn","b unblock (doing)":"OK T-2","a blocked on c after b unblocked":"OK T-1","b blocked on a again (now cycle a->c->b->a)":"ERR circular task prerequisite detected via blockedOn (T-2 -> T-1 -> T-3 -> T-2)","blocked on user":"OK T-4","title \"B\" blocked on peer B":"OK T-5"}}
+B1 {"roomLatest":13,"aSource":1,"aPostsSince":2,"humanPostSeqs":[1,4,12],"systemKinds":["handoff-approved"],"readBoardBytes":8156,"meta":{"total_done":0,"returned_done":0,"total_pitfalls":10,"returned_pitfalls":3,"truncated":true,"room_latest_seq":29},"currentPostsSince":10}
+H1 {"t1":{"ag":true,"profile":true},"t2":{"ag":false,"profile":false},"resetT1":{"ag":true,"profile":true},"resetT2":{"ag":false,"profile":false},"sid":"rem-3"}
+H2 {"firstTurnError":{"t1":{"ag":true,"profile":true},"t2":{"ag":true,"profile":false},"t3":{"ag":false,"profile":false}},"resetThenError":{"r1":{"ag":true,"profile":true},"r2":{"ag":true,"profile":false},"r3":{"ag":false,"profile":false},"sid":"rem-3"},"changedThenAborted":["R1","R2","R2","-"]}
+H3 {"A":[{"ag":true,"profile":false},{"ag":false,"profile":false}],"B":[{"ag":true,"profile":false}]}
+T2 {"r":{"x=create task titled \"B\" todo":"OK T-1","y=create 复验 blocked on \"B\"":"OK T-2","x blocked on y (cycle via member-named title)":"ERR circular task prerequisite detected via blockedOn (T-1 -> T-2 -> T-1)","self: create task \"C\" blocked on \"C\"":"OK T-3","p=create 设计 todo":"OK T-4","q=create 实现 todo":"OK T-5","p blocked on q":"OK T-4","q blocked on \"A\" (member name = title of p) -> closes cycle":"OK T-5"},"resolverView":{"T-5":"task T-4","T-4":"task T-5","T-3":null,"T-2":"task T-1","T-1":null},"blockedTaskCount":1}
+H4 {"turns":[{"mem":true,"note":false},{"mem":true,"note":true},{"mem":true,"note":true},{"mem":false,"note":false}]}
+H5 {"turns":[{"mem":true,"self":false},{"mem":false,"self":false},{"mem":false,"self":false},{"mem":false,"self":false}]}
+
+# mutations vs d186/d185/d182/d174/d175/d183/d189; FULL = 存活者跑全量; PROBE-DIFF = 结果变了的探针(LP3 只差 mid 顺序，已从比较中剔除)
+edges-off KILLED
+last-to-first SURVIVED
+cycle-slice-off SURVIVED
+names-off KILLED
+same-path-off SURVIVED
+append-path-off KILLED
+store-append-raw SURVIVED
+parse-raw SURVIVED
+parse-drop KILLED
+proj-merge-off KILLED
+proj-out-off KILLED
+ui-2node KILLED
+eq-path-off SURVIVED
+eq-reason-off SURVIVED
+FULL last-to-first SURVIVED
+FULL cycle-slice-off KILLED
+FULL same-path-off SURVIVED
+FULL store-append-raw SURVIVED
+FULL parse-raw SURVIVED
+FULL eq-path-off SURVIVED
+FULL eq-reason-off SURVIVED
+FULL cycle-slice-off 复跑 → 184/1766 全绿(首次 KILLED 判为偶发)
+last-to-first PROBE-DIFF ['LP2']
+cycle-slice-off PROBE-DIFF ['LP1', 'LP2']
+store-append-raw PROBE-DIFF ['LP6']
+parse-raw PROBE-DIFF ['LP6']
+same-path-off / eq-path-off / eq-reason-off PROBE-DIFF []
+r188-task-window-edges-off KILLED
+r188-l2-no-require-approval KILLED
+r188-l2-ignores-budget SURVIVED
+r188-changed-cmp-back SURVIVED
+
+# release.mjs 单次执行
+release.mjs@ab98fc0 probe → PROBE-RAN ×2
+release.mjs@e3b817e probe → PROBE-RAN ×1
+no-arg exit 0
+bogus exit 2
+重复分派块由 8754424(2026-12-02)引入,v0.9.1–v2.3.3 都包含
+
+# 全量(不含探针)
+ Test Files  184 passed (184)
+      Tests  1766 passed (1766)
+另连跑 2 次同为 184/1766 全绿

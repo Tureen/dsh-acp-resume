@@ -1,0 +1,6 @@
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+s = open(src).read()
+i = s.index('  async releases(version) {')
+s = s[:i] + '  probe() { say("PROBE-RAN") },\n' + s[i:]
+open(dst, 'w').write(s)

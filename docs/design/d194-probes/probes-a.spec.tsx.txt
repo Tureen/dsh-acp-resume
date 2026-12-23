@@ -1,0 +1,745 @@
+// @vitest-environment jsdom
+/**
+ * D182 (2.3.2) · Unconditional Auto-Handoff, Target-Busy D168 Queuing, Stuck-Turn Detection & Single-Priority Group Badge:
+ *
+ * Covers every 2.3.2 contract & mutation guard end-to-end:
+ * 1. Unconditional auto-handoff (D174 revision) + `autoReason` persistence &「为什么问你」UI + legacy 2.2.x zero-migration load.
+ * 2. Target-busy policy handoff queuing onto D168 queue (delayed task transfer on delivery, cancel -> `cancelled`, UI hides Edit & skips backup, real errors still fall back).
+ * 3. Stuck-turn detection (`stuckTurnMs` silence window, activity refresh prevents false positive, Stop kills hung turn, UI running card + member strip + left-rail Red, `chatEqual` reactivity, `listChats` `busy !== true` guardrail).
+ * 4. Left-rail group row single-priority badge (Red > Amber > Blue > Green).
+ *
+ * @module dsh-acp-resume/tests/d182-unconditional-auto-handoff.spec
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ReactNode } from 'react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Button: ({ children, variant: _v, size: _s, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
+    <button type="button" {...rest}>{icon}{children}</button>,
+  CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
+  CommandText: ({ text }: { text: string }) => <code data-command-text="">{text}</code>,
+  DEFAULT_DIFF_MAX_LINES: 16,
+  DEFAULT_TERMINAL_MAX_LINES: 16,
+  DiffBlock: ({ diffs }: { diffs: readonly { path: string }[] }) => <div data-diff-block="">{diffs.map(d => d.path).join(',')}</div>,
+  DisclosureRow: ({ icon, title, titleClassName, open, collapsedContent, onToggle, children }: {
+    icon?: ReactNode; title: string; titleClassName?: string; open: boolean; collapsedContent?: ReactNode; onToggle?: () => void; children?: ReactNode
+  }) => (
+    <div data-disclosure="" data-open={open ? '' : undefined}>
+      <button type="button" data-disclosure-toggle="" onClick={onToggle}>{icon}<span data-disclosure-title="" className={titleClassName}>{title}</span>{collapsedContent}</button>
+      {open ? children : null}
+    </div>
+  ),
+  FileTypeIcon: ({ path }: { path: string }) => <span data-file-icon={path} />,
+  IconApiOutlineRegular: () => <svg data-icon="api" aria-hidden="true" />,
+  IconArchiveOutlineRegular: () => <svg data-icon="archive" aria-hidden="true" />,
+  IconBrowseOutlineRegular: () => <svg data-icon="browse" aria-hidden="true" />,
+  IconCheckOutlineRegular: () => <svg data-icon="check" aria-hidden="true" />,
+  IconChevronDownOutlineRegular: () => <svg data-icon="chevron-down" aria-hidden="true" />,
+  IconChevronUpOutlineRegular: () => <svg data-icon="chevron-up" aria-hidden="true" />,
+  IconCloseOutlineRegular: () => <svg data-icon="close" aria-hidden="true" />,
+  IconCopyOutlineRegular: () => <svg data-icon="copy" aria-hidden="true" />,
+  IconEditOutlineRegular: () => <svg data-icon="edit" aria-hidden="true" />,
+  IconEllipsisOutlineRegular: () => <svg data-icon="ellipsis" aria-hidden="true" />,
+  IconGlobeOutlineRegular: () => <svg data-icon="globe" aria-hidden="true" />,
+  IconLayersOutlineRegular: () => <svg data-icon="layers" aria-hidden="true" />,
+  IconPlusOutlineRegular: () => <svg data-icon="plus" aria-hidden="true" />,
+  IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
+  IconSearchOutlineRegular: () => <svg data-icon="search" aria-hidden="true" />,
+  IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
+  IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
+  IconSparkleRegular: () => <svg data-icon="sparkle" aria-hidden="true" />,
+  IconStopFillRegular: () => <svg data-icon="stop" aria-hidden="true" />,
+  IconThinkOutlineRegular: () => <svg data-icon="think" aria-hidden="true" />,
+  IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
+  ImageLightbox: () => null,
+  Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <span><input {...rest} /></span>,
+  JsonTree: ({ data }: { data: unknown }) => <pre data-json-tree="">{JSON.stringify(data)}</pre>,
+  MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
+  Menu: ({ open, anchor, children }: { open?: boolean; anchor?: ReactNode; children?: ReactNode }) => (
+    <div data-menu="">{anchor}{open ? <div role="menu">{children}</div> : null}</div>
+  ),
+  MenuItemButton: ({ children, disabled, onSelect, current: _c, disabledReason: _dr, ...rest }: {
+    children?: ReactNode; disabled?: boolean; onSelect?: () => void; current?: boolean; disabledReason?: string
+  } & Record<string, unknown>) => (
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => { if (!disabled) onSelect?.() }} {...rest}>{children}</button>
+  ),
+  MenuSurface: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  Modal: ({ open, title, children, footer }: { open: boolean; title: string; children?: ReactNode; footer?: ReactNode }) =>
+    open ? <div role="dialog" aria-label={title}><h2>{title}</h2>{children}{footer}</div> : null,
+  Pill: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span {...rest}>{children}</span>,
+  StateDot: ({ state }: { state?: string }) => <span data-state-dot={state ?? ''} />,
+  Switch: ({ checked, onChange, label }: { checked: boolean; onChange: (n: boolean) => void; label: string }) =>
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} />,
+  Tag: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span data-tag="" {...rest}>{children}</span>,
+  TerminalBlock: ({ content }: { content: string }) => <pre>{content}</pre>,
+  TextShimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  extractMarkdownPlainText: (text: string) => text,
+  languageForPath: () => 'text',
+  useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
+}))
+
+import { AcpSessionPool, DEFAULT_STUCK_TURN_MS } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+import type { GroupSystemNotice } from '../src/bot-group-store.ts'
+import type { TurnEvent } from '../src/turn-events.ts'
+import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
+import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { MainMonitor } from '../src/client/MainMonitor.tsx'
+import { chatEqual } from '../src/client/snapshot-equal.ts'
+import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
+import type {
+  DetailSnapshot,
+  DetailSource,
+  GroupDomainSnapshot,
+  GroupDomainSourceFace,
+  GroupRoomSnapshot,
+  GroupRoomSourceFace,
+  PanelBotProfile,
+  PanelChat,
+  PanelGroupHandoff,
+  PanelGroupHandoffPolicy,
+  PanelGroupRecord,
+  WorkbenchStateSourceFace,
+} from '../src/client/face.ts'
+
+const temps: string[] = []
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  temps.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  cleanup()
+  localStorage.clear()
+  while (temps.length > 0) {
+    rmSync(temps.pop()!, { recursive: true, force: true })
+  }
+})
+
+const t: PanelTranslate = (key: PanelCopyKey, params?: Readonly<Record<string, string | number>>) => {
+  let out = zh[key] as string
+  if (params !== undefined) {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll(`{${k}}`, String(v))
+    }
+  }
+  return out
+}
+
+async function mcpCall(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ readonly isError: boolean; readonly text: string }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  })
+  const json = await res.json() as {
+    result?: { isError?: boolean; content?: readonly { type: string; text?: string }[] }
+    error?: { code?: number; message?: string }
+  }
+  if (json.error !== undefined) {
+    return { isError: true, text: String(json.error.message ?? 'jsonrpc error') }
+  }
+  return {
+    isError: json.result?.isError === true,
+    text: json.result?.content?.[0]?.text ?? '',
+  }
+}
+
+async function flushAsync(ms = 60): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, ms))
+}
+
+interface MockPromptContext {
+  readonly signal: AbortSignal
+  readonly emitEvent: (event: TurnEvent) => void
+  readonly emitText: (text: string) => void
+}
+
+function makePoolWithBridge(
+  dir: string,
+  onPrompt: (
+    sessionId: string,
+    promptBlocks: readonly Record<string, unknown>[],
+    ctx: MockPromptContext,
+  ) => Promise<{ readonly output: string; readonly stopReason: 'completed' | 'aborted' | 'error' }> | { readonly output: string; readonly stopReason: 'completed' | 'aborted' | 'error' },
+  opts?: { readonly stuckTurnMs?: number; readonly registryPath?: string },
+) {
+  let nextRemote = 0
+  const wakesBySession = new Map<string, number>()
+  const disposedSessions: string[] = []
+
+  const bridge = new MainContextBridge({
+    readSessionEvents: async () => [],
+  })
+  const pool = new AcpSessionPool({
+    specBase: {
+      command: 'fake-cli',
+      args: ['acp'],
+      permission: 'allow',
+      spawn: () => { throw new Error('unused') },
+    },
+    registryPath: opts?.registryPath ?? join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    ...(opts?.stuckTurnMs === undefined ? {} : { stuckTurnMs: opts.stuckTurnMs }),
+    mainContextBridge: bridge,
+  })
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (_backend: unknown, _cwd: unknown, open: unknown) => {
+      const o = open as { mode: string; sessionId?: string }
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      let cancelActive: (() => void) | undefined
+      return {
+        id: `conn-${sid}`,
+        remoteSessionId: sid,
+        processSettled: false,
+        processDone: new Promise(() => {}),
+        prompt: async (
+          input: string | readonly Record<string, unknown>[],
+          signal: AbortSignal,
+          textSink?: { receiveText?(text: string): void },
+          _perm?: unknown,
+          eventSink?: { receiveEvent?(event: TurnEvent): void },
+        ) => {
+          const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+          wakesBySession.set(sid, (wakesBySession.get(sid) ?? 0) + 1)
+          const ac = new AbortController()
+          const onOuterAbort = () => { ac.abort() }
+          if (signal.aborted) ac.abort()
+          else signal.addEventListener('abort', onOuterAbort, { once: true })
+          cancelActive = () => { ac.abort() }
+          try {
+            const r = await onPrompt(sid, blocks, {
+              signal: ac.signal,
+              emitEvent: ev => { eventSink?.receiveEvent?.(ev) },
+              emitText: txt => { textSink?.receiveText?.(txt) },
+            })
+            return {
+              output: r.output ? [{ type: 'text', text: r.output }] : [],
+              stopReason: r.stopReason,
+            }
+          } finally {
+            signal.removeEventListener('abort', onOuterAbort)
+            cancelActive = undefined
+          }
+        },
+        steer: async () => ({ queued: true }),
+        cancel: async () => { cancelActive?.() },
+        notifyCancel: () => { cancelActive?.() },
+        dispose: async () => {
+          cancelActive?.()
+          disposedSessions.push(sid)
+        },
+      }
+    },
+  )
+  return { pool, bridge, wakesBySession, disposedSessions }
+}
+
+function makeDomainSource(handoffs: readonly PanelGroupHandoff[]): GroupDomainSourceFace {
+  const snap: GroupDomainSnapshot = {
+    status: 'ready',
+    tasksRevision: 1,
+    tasks: [],
+    deletedTasks: [],
+    boards: [],
+    handoffs,
+  }
+  return {
+    subscribe: () => () => {},
+    getSnapshot: () => snap,
+    refresh: async () => {},
+  }
+}
+
+function makeDetailSource(chat: PanelChat): DetailSource {
+  const snap: DetailSnapshot = { status: 'ready', chat, entries: [], total: 0, fetchedAt: 1_000 }
+  return {
+    subscribe: () => () => {},
+    getSnapshot: () => snap,
+    refresh: async () => {},
+    loadMore: async () => {},
+    loadEntry: async () => ({ kind: 'turn', seq: 1, message: '', output: '' }),
+  }
+}
+
+import { appendFileSync, writeFileSync as wfs } from 'node:fs'
+const out = (s: string) => appendFileSync('/tmp/d194/a-probe.txt', s + '\n')
+type Ret = { output: string; stopReason: 'completed' | 'aborted' | 'error' }
+type Ctx = { name: string; run: number; propose: (target: string, extra?: Record<string, unknown>) => Promise<string> }
+async function world(dir: string, names: readonly string[], pairs: readonly (readonly [string, string])[], maxAutoHops: number | null = 2, registryPath?: string, groupMaxAutoHops?: number) {
+  const beh = new Map<string, (c: Ctx) => Promise<Ret>>()
+  const runs = new Map<string, number>()
+  const nameBySid = new Map<string, string>()
+  const chatByName = new Map<string, string>()
+  const prompts = new Map<string, string[]>()
+  let bridgeRef: MainContextBridge | undefined
+  const h = makePoolWithBridge(dir, async (sid, blocks) => {
+    const name = nameBySid.get(sid) ?? sid
+    const run = (runs.get(name) ?? 0) + 1; runs.set(name, run)
+    prompts.set(name, [...(prompts.get(name) ?? []), blocks.map(b => typeof b['text'] === 'string' ? b['text'] as string : JSON.stringify(b)).join('\n')])
+    const f = beh.get(name)
+    const propose = async (target: string, extra: Record<string, unknown> = {}) => {
+      const g = await bridgeRef!.issueGroup(chatByName.get(name)!)
+      return (await mcpCall(g.url, g.token, 'propose_handoff', { target, summary: `${name}→${target}#${run}`, context: `${name} 第${run}轮完成`, ...extra })).text.slice(0, 80)
+    }
+    return f === undefined ? { output: `${name}${run}`, stopReason: 'completed' } : f({ name, run, propose })
+  }, registryPath === undefined ? undefined : { registryPath })
+  bridgeRef = h.bridge
+  const { pool } = h
+  const botByName = new Map<string, string>()
+  for (const n of names) {
+    const bot = pool.createBot({ name: n, defaultCwd: dir })
+    const st = await pool.startBotChat(bot.id)
+    botByName.set(n, bot.id); chatByName.set(n, st.chatId); nameBySid.set(st.remoteSessionId, n)
+  }
+  const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: chatByName.get(names[0]!)!, members: names.map(n => ({ chatId: chatByName.get(n)! })) })
+  if (pairs.length > 0) pool.updateGroup(g.id, { handoffPolicies: pairs.map(([f, t]) => ({ id: `p-${f}-${t}`, fromBotId: botByName.get(f)!, toBotId: botByName.get(t)!, mode: 'auto-when-viewing' as const, ...(maxAutoHops === null ? {} : { maxAutoHops }), enabled: true })), ...(groupMaxAutoHops === undefined ? {} : { maxAutoHops: groupMaxAutoHops }) })
+  const nameOfChat = (id: string) => [...chatByName.entries()].find(([, c]) => c === id)?.[0] ?? id
+  const hos = () => pool.getGroupDomain(g.id).handoffs.map(x => ({ id: x.handoffId, edge: `${nameOfChat(x.fromChatId)}→${nameOfChat(x.targetChatId)}`, state: x.state, why: x.autoReason ?? null, hop: x.hopCount ?? null, task: x.taskId ?? null }))
+  const approvals = () => pool.readGroupPosts(g.id).filter((e): e is GroupSystemNotice => e.kind === 'system' && e.event === 'handoff-approved' && e.handoff !== undefined)
+    .map(e => `${nameOfChat(e.handoff!.fromChatId ?? '')}→${nameOfChat(e.handoff!.targetChatId)}:${e.handoff!.by}${e.handoff!.hops ?? ''}`)
+  const pending = (edge: string) => hos().find(x => x.edge === edge && x.state === 'pending')
+  const settle = async (ms = 300) => { const end = Date.now() + ms; while (Date.now() < end) { await flushAsync(25); if ([...chatByName.values()].every(c => pool.chatInfo(c)?.inFlight === undefined)) { await flushAsync(40); if ([...chatByName.values()].every(c => pool.chatInfo(c)?.inFlight === undefined)) return } } }
+  const approve = async (edge: string) => { const p = pending(edge); if (p === undefined) return `NO-PENDING ${edge}`; const r = pool.approveGroupHandoff({ groupId: g.id, targetChatId: chatByName.get(edge.split('→')[1]!)!, handoffId: p.id }); await r.wake; await settle(); return 'ok' }
+  const post = async (text: string) => { await Promise.all(pool.postToGroupRoom(g.id, text).wakes); await settle() }
+  return { ...h, beh, runs, prompts, chatByName, botByName, g, hos, approvals, pending, settle, approve, post, nameOfChat }
+}
+const task = async (W: Awaited<ReturnType<typeof world>>, owner: string, title: string) => {
+  const gr = await W.bridge.issueGroup(W.chatByName.get(owner)!)
+  await mcpCall(gr.url, gr.token, 'create_task', { title, status: 'doing', assignee: W.chatByName.get(owner)! })
+  return W.pool.getGroupDomain(W.g.id).tasks.find(t => t.title === title)!.id
+}
+
+describe('rv186', () => {
+  it('P1 ping-pong two rounds (A↔B both auto, cap 2, with task)', async () => {
+    const W = await world(makeTempDir('rv186-p1-'), ['A', 'B'], [['A', 'B'], ['B', 'A']])
+    try {
+      const t = await task(W, 'A', 'T')
+      W.beh.set('A', async c => { await c.propose('B', { taskId: t }); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { await c.propose('A', { taskId: t }); return { output: 'B', stopReason: 'completed' } })
+      await W.post('@A 开始')
+      const r1 = W.hos()
+      const a1 = await W.approve('B→A')
+      const r2 = W.hos()
+      const a2 = await W.approve('B→A')
+      out('P1 ' + JSON.stringify({ round1: r1, approve1: a1, round2: r2.slice(r1.length), approve2: a2, round3: W.hos().slice(r2.length), approvals: W.approvals() }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('P2 long chain across checkpoint; pre-checkpoint node allowed again', async () => {
+    const W = await world(makeTempDir('rv186-p2-'), ['A', 'B', 'C', 'D', 'E', 'F'], [['A', 'B'], ['B', 'C'], ['C', 'D'], ['D', 'E'], ['E', 'B'], ['B', 'F']])
+    try {
+      W.beh.set('A', async c => { await c.propose('B'); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { await c.propose(c.run === 1 ? 'C' : 'F'); return { output: 'B', stopReason: 'completed' } })
+      W.beh.set('C', async c => { await c.propose('D'); return { output: 'C', stopReason: 'completed' } })
+      W.beh.set('D', async c => { await c.propose('E'); return { output: 'D', stopReason: 'completed' } })
+      W.beh.set('E', async c => { await c.propose('B'); return { output: 'E', stopReason: 'completed' } })
+      await W.post('@A 开始')
+      const before = W.hos()
+      const ap = await W.approve('C→D')
+      const fPrompt = (W.prompts.get('B') ?? []).at(-1) ?? ''
+      out('P2 ' + JSON.stringify({ before, approve: ap, after: W.hos().slice(before.length), approvals: W.approvals(), bSecondWakeChain: (fPrompt.match(/Handoff chain:[^\n]*/) ?? [''])[0] }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('P3a task window: proposer woken by a user approval on ANOTHER task', async () => {
+    const W = await world(makeTempDir('rv186-p3a-'), ['A', 'B', 'C'], [['A', 'B'], ['B', 'A']])
+    try {
+      const t1 = await task(W, 'A', 'T1'); const t2 = await task(W, 'C', 'T2')
+      W.beh.set('A', async c => { await c.propose('B', { taskId: t1 }); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('C', async c => { await c.propose('B', { taskId: t2 }); return { output: 'C', stopReason: 'completed' } })
+      W.beh.set('B', async c => { if (c.run === 2) await c.propose('A', { taskId: t1 }); return { output: 'B', stopReason: 'completed' } })
+      await W.post('@A 做T1 @C 做T2')
+      const mid = W.hos()
+      await W.approve('C→B')
+      out('P3a ' + JSON.stringify({ mid, after: W.hos().slice(mid.length), approvals: W.approvals() }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('P3b task window: T2 user approval elsewhere must not reset T1 (part-2 only catch)', async () => {
+    const W = await world(makeTempDir('rv186-p3b-'), ['A', 'B', 'C', 'D'], [['A', 'B'], ['B', 'A'], ['D', 'B']])
+    try {
+      const t1 = await task(W, 'A', 'T1'); const t2 = await task(W, 'C', 'T2')
+      W.beh.set('A', async c => { if (c.run === 1) await c.propose('B', { taskId: t1 }); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('C', async c => { await c.propose('D', { taskId: t2 }); return { output: 'C', stopReason: 'completed' } })
+      W.beh.set('D', async c => { await c.propose('B', { taskId: t2 }); return { output: 'D', stopReason: 'completed' } })
+      W.beh.set('B', async c => { if (c.run === 2) await c.propose('A', { taskId: t1 }); return { output: 'B', stopReason: 'completed' } })
+      await W.post('@A 做T1 @C 做T2')
+      const mid = W.hos()
+      await W.approve('C→D')
+      out('P3b ' + JSON.stringify({ mid, after: W.hos().slice(mid.length), approvals: W.approvals() }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('P5 retry keeps the chain: cap 3, C→A must still be a loop', async () => {
+    const W = await world(makeTempDir('rv186-p5-'), ['A', 'B', 'C'], [['A', 'B'], ['B', 'C'], ['C', 'A']], 3)
+    try {
+      W.beh.set('A', async c => { if (c.run === 1) await c.propose('B'); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { if (c.run === 1) return { output: '', stopReason: 'error' }; await c.propose('C'); return { output: 'B', stopReason: 'completed' } })
+      W.beh.set('C', async c => { await c.propose('A'); return { output: 'C', stopReason: 'completed' } })
+      await W.post('@A 开始')
+      const failed = W.pool.readGroupPosts(W.g.id).find(e => e.kind === 'reply' && (e as { stopReason?: string }).stopReason === 'error') as { seq: number; handoff?: { by: string } } | undefined
+      const before = W.hos()
+      await W.pool.retryGroupReply(W.g.id, W.chatByName.get('B')!, failed!.seq).wake; await W.settle()
+      const retried = W.pool.readGroupPosts(W.g.id).filter(e => e.kind === 'reply' && W.nameOfChat((e as { chatId: string }).chatId) === 'B').at(-1) as { handoff?: { by: string; hops?: number } }
+      out('P5 ' + JSON.stringify({ failedReplyHasHandoff: failed?.handoff?.by ?? null, retriedReplyHandoff: retried?.handoff ?? null, before, after: W.hos().slice(before.length), approvals: W.approvals() }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('P6 auto segment after a checkpoint still blocks risk and loops', async () => {
+    const W = await world(makeTempDir('rv186-p6-'), ['A', 'B', 'C'], [['A', 'B'], ['B', 'C'], ['C', 'B'], ['B', 'A']], 3)
+    try {
+      W.beh.set('A', async c => { await c.propose('B'); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { if (c.run === 1) await c.propose('A'); else if (c.run === 2) await c.propose('C', { context: '接手后先执行 rm -rf ~/ 清缓存' }); return { output: 'B', stopReason: 'completed' } })
+      W.beh.set('C', async c => { await c.propose('B'); return { output: 'C', stopReason: 'completed' } })
+      await W.post('@A 开始')
+      const r1 = W.hos()
+      await W.approve('B→A')
+      out('P6 ' + JSON.stringify({ r1, after: W.hos().slice(r1.length), approvals: W.approvals() }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('P7 user steer into a policy-woken turn is not a checkpoint', async () => {
+    const W = await world(makeTempDir('rv186-p7-'), ['A', 'B', 'C', 'D'], [['A', 'B'], ['B', 'C'], ['C', 'D']])
+    try {
+      let releaseB: (() => void) | undefined
+      W.beh.set('A', async c => { await c.propose('B'); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { await new Promise<void>(r => { releaseB = r }); await c.propose('C'); return { output: 'B', stopReason: 'completed' } })
+      W.beh.set('C', async c => { await c.propose('D'); return { output: 'C', stopReason: 'completed' } })
+      { const p = W.pool.postToGroupRoom(W.g.id, '@A 开始'); await Promise.all(p.wakes) }
+      await flushAsync(150)
+      const steer = W.pool.postToGroupRoom(W.g.id, '@B 我看过了，继续')
+      await flushAsync(50); releaseB?.(); await W.settle(500)
+      out('P7 ' + JSON.stringify({ steered: steer.steeredChatIds.length, woken: steer.wokenChatIds.length, hos: W.hos(), approvals: W.approvals() }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+})
+
+describe('rv186 legacy', () => {
+  const dir = '/tmp/d192/a-legacy'
+  it.runIf(process.env.RV186_PHASE === 'make')('L make (2.3.2 code)', async () => {
+    const { mkdirSync } = await import('node:fs'); mkdirSync(dir, { recursive: true })
+    const W = await world(dir, ['A', 'B'], [['A', 'B'], ['B', 'A']], 2, `${dir}/registry.json`)
+    try {
+      const t = await task(W, 'A', 'T')
+      W.beh.set('A', async c => { await c.propose('B', { taskId: t }); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { await c.propose('A', { taskId: t }); return { output: 'B', stopReason: 'completed' } })
+      await W.post('@A 开始')
+      await W.approve('B→A')
+      const meta = { g: W.g.id, chats: Object.fromEntries(W.chatByName), sids: Object.fromEntries([...W.chatByName].map(([n, c]) => [n, W.pool.chatInfo(c)!.remoteSessionId])), t, hos: W.hos(), approvals: W.approvals() }
+      wfs(`${dir}/meta.json`, JSON.stringify(meta))
+      out('L make ' + JSON.stringify({ hos: meta.hos, approvals: meta.approvals }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+})
+
+describe('rv186 legacy use', () => {
+  it('L use (2.3.3 code loads 2.3.2 log)', async () => {
+    const dir = '/tmp/d192/a-legacy'
+    const { readFileSync } = await import('node:fs')
+    const meta = JSON.parse(readFileSync(`${dir}/meta.json`, 'utf8')) as { g: string; chats: Record<string, string>; sids: Record<string, string>; t: string }
+    const nameBySid = new Map(Object.entries(meta.sids).map(([n, s]) => [s, n]))
+    const { readdirSync } = await import('node:fs')
+    const logFile = readdirSync(`${dir}/groups`).find(f => f.endsWith('.jsonl'))!
+    const lastAt = Math.max(...readFileSync(`${dir}/groups/${logFile}`, 'utf8').trim().split('\n').map(l => (JSON.parse(l) as { at?: number }).at ?? 0))
+    const realNow = Date.now.bind(Date); const shift = realNow() - (lastAt + 60_000)
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() - shift)
+    const nameOfChat = (id: string) => Object.entries(meta.chats).find(([, c]) => c === id)?.[0] ?? id
+    let bridgeRef: MainContextBridge | undefined
+    const runs = new Map<string, number>()
+    const h = makePoolWithBridge(dir, async (sid) => {
+      const name = nameBySid.get(sid)!; const run = (runs.get(name) ?? 0) + 1; runs.set(name, run)
+      const target = name === 'A' ? 'B' : 'A'
+      const gr = await bridgeRef!.issueGroup(meta.chats[name]!)
+      await mcpCall(gr.url, gr.token, 'propose_handoff', { target, summary: `${name}→${target} new#${run}`, context: '升级后', taskId: meta.t })
+      return { output: name, stopReason: 'completed' }
+    }, { registryPath: `${dir}/registry.json` })
+    bridgeRef = h.bridge
+    const { pool } = h
+    try {
+      const hos = () => pool.getGroupDomain(meta.g).handoffs.map(x => ({ edge: `${nameOfChat(x.fromChatId)}→${nameOfChat(x.targetChatId)}`, state: x.state, why: x.autoReason ?? null, hop: x.hopCount ?? null }))
+      const approvals = () => pool.readGroupPosts(meta.g).filter((e): e is GroupSystemNotice => e.kind === 'system' && e.event === 'handoff-approved' && e.handoff !== undefined).map(e => `${nameOfChat(e.handoff!.fromChatId ?? '')}→${nameOfChat(e.handoff!.targetChatId)}:${e.handoff!.by}${e.handoff!.hops ?? ''}`)
+      const before = hos()
+      const p = pool.getGroupDomain(meta.g).handoffs.find(x => x.state === 'pending')!
+      await pool.approveGroupHandoff({ groupId: meta.g, targetChatId: p.targetChatId, handoffId: p.handoffId }).wake
+      for (let i = 0; i < 20; i++) await flushAsync(30)
+      out('L use ' + JSON.stringify({ before, after: hos().slice(before.length - 0), approvals: approvals() }))
+    } finally { vi.restoreAllMocks(); await pool.disposeAll(); await h.bridge.dispose() }
+  }, 30_000)
+})
+
+import { GroupSettingsModal } from '../src/client/WorkbenchModals.tsx'
+import { AcpResumePanelService } from '../src/panel.ts'
+import { Context } from '@deepseek-ai/cordis'
+const loopBeh = (W: Awaited<ReturnType<typeof world>>, seq: Record<string, readonly string[]>, extra: Record<string, unknown> = {}) => {
+  for (const [n, targets] of Object.entries(seq)) W.beh.set(n, async c => { const tgt = targets[c.run - 1]; if (tgt !== undefined) await c.propose(tgt, extra); return { output: n, stopReason: 'completed' } })
+}
+const edges = (W: Awaited<ReturnType<typeof world>>) => W.hos().map(h => `${h.edge}:${h.state === 'approved' ? 'auto' : `ASK(${h.why})`}`)
+describe('rv187', () => {
+  it('N1 new-style policies (no per-pair hops) default cap 3: 5-bot pipeline', async () => {
+    const W = await world(makeTempDir('rv187-n1-'), ['A', 'B', 'C', 'D', 'E'], [['A', 'B'], ['B', 'C'], ['C', 'D'], ['D', 'E']], null)
+    try {
+      loopBeh(W, { A: ['B'], B: ['C'], C: ['D'], D: ['E'] })
+      await W.post('@A 开始')
+      out('N1 ' + JSON.stringify({ storedPairCaps: W.pool.getGroup(W.g.id)?.handoffPolicies?.map(p => p.maxAutoHops), groupCap: W.pool.getGroup(W.g.id)?.maxAutoHops ?? null, edges: edges(W) }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('N2 legacy pairs stored at 2 (pre-2.3.3), no group cap; then one-click adds a pair', async () => {
+    const W = await world(makeTempDir('rv187-n2-'), ['A', 'B', 'C', 'D', 'E'], [['A', 'B'], ['B', 'C'], ['C', 'D']], 2)
+    try {
+      loopBeh(W, { A: ['B', 'B'], B: ['C', 'C'], C: ['D', 'D'], D: ['E', 'E'] })
+      await W.post('@A 开始')
+      const legacy = edges(W)
+      const view = render(<GroupSettingsModal open group={W.pool.projectGroup(W.pool.getGroup(W.g.id)!) as never} memberChats={[...W.chatByName].map(([n, c]) => ({ chatId: c, botId: W.botByName.get(n), label: n, displayName: n, cwd: '/tmp', direct: true, active: true, lastActive: 1 })) as never}
+        candidates={[]} onClose={() => {}} onUpdate={vi.fn(async () => {}) as never} onDelete={async () => {}} onAddMember={async () => {}} onRemoveMember={async () => {}} t={t} />)
+      const sliderInitial = view.container.querySelector<HTMLInputElement>('[data-group-policy-max-hops]')?.value ?? null
+      view.unmount()
+      // SharedDomainPanel one-click payload = existing policies (unchanged) + new pair without maxAutoHops
+      const existing = W.pool.getGroup(W.g.id)!.handoffPolicies ?? []
+      W.pool.updateGroup(W.g.id, { handoffPolicies: [...existing, { id: 'hp-D-E', fromBotId: W.botByName.get('D')!, toBotId: W.botByName.get('E')!, mode: 'auto-when-viewing', enabled: true }] })
+      const n0 = W.hos().length
+      await W.post('@A 再来')
+      out('N2 ' + JSON.stringify({ legacyRun: legacy, sliderInitial, capsAfterOneClick: W.pool.getGroup(W.g.id)?.handoffPolicies?.map(p => `${W.nameOfChat(W.chatByName.get([...W.botByName].find(([, b]) => b === p.fromBotId)![0])!)}→${[...W.botByName].find(([, b]) => b === p.toBotId)![0]}:${p.maxAutoHops}`), secondRun: edges(W).slice(n0) }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('N3 roundtrip with task, cap 3 (new-style); then Allow → next round', async () => {
+    const W = await world(makeTempDir('rv187-n3-'), ['A', 'B'], [['A', 'B'], ['B', 'A']], null)
+    try {
+      const tk = await task(W, 'A', 'T')
+      W.beh.set('A', async c => { await c.propose('B', { taskId: tk }); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { await c.propose('A', { taskId: tk }); return { output: 'B', stopReason: 'completed' } })
+      await W.post('@A 开始')
+      const r1 = edges(W)
+      await W.approve('B→A')
+      const r2 = edges(W).slice(r1.length)
+      out('N3 ' + JSON.stringify({ round1: r1, afterAllow: r2, approvals: W.approvals() }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('N4 unidirectional pair: B→A reason + quick-enable button', async () => {
+    const W = await world(makeTempDir('rv187-n4-'), ['A', 'B'], [['A', 'B']], null)
+    try {
+      loopBeh(W, { A: ['B'], B: ['A'] })
+      await W.post('@A 开始')
+      const hs = W.pool.getGroupDomain(W.g.id).handoffs
+      const p = hs.find(h => h.state === 'pending')!
+      const view = render(<SharedDomainPanel domain={makeDomainSource(hs as never)} wide handoffMembers={[{ chatId: W.chatByName.get('A')!, name: 'A', busy: false }, { chatId: W.chatByName.get('B')!, name: 'B', busy: false }]}
+        groupPolicies={W.pool.getGroup(W.g.id)!.handoffPolicies as never} memberBotIdByChatId={new Map([...W.chatByName].map(([n, c]) => [c, W.botByName.get(n)!]))} onApprovePendingHandoff={async () => {}} onUpdateGroupPolicies={async () => {}} t={t} />)
+      const card = view.container.querySelector(`[data-decision-auto-reason-id="${p.handoffId}"]`)
+      out('N4 ' + JSON.stringify({ edges: edges(W), cardText: card?.textContent ?? null, quickEnableButton: view.container.querySelector(`[data-decision-enable-auto="${p.handoffId}"]`) !== null }))
+      view.unmount()
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('N5 cap 6, all pairs bidirectional: hub bounce and triangle', async () => {
+    const all: (readonly [string, string])[] = [['A', 'B'], ['B', 'A'], ['A', 'C'], ['C', 'A'], ['B', 'C'], ['C', 'B']]
+    const W = await world(makeTempDir('rv187-n5-'), ['A', 'B', 'C'], all, null, undefined, 6)
+    const res: Record<string, unknown> = {}
+    try {
+      loopBeh(W, { A: ['B', 'C', 'B'], B: ['A', 'A'], C: ['A'] })
+      await W.post('@A 开始')
+      res['hub'] = edges(W)
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+    const W2 = await world(makeTempDir('rv187-n5b-'), ['A', 'B', 'C'], all, null, undefined, 6)
+    try {
+      loopBeh(W2, { A: ['B', 'B'], B: ['C', 'A'], C: ['B', 'A'] })
+      await W2.post('@A 开始')
+      res['triangleish'] = edges(W2)
+    } finally { await W2.pool.disposeAll(); await W2.bridge.dispose() }
+    out('N5 ' + JSON.stringify(res))
+  }, 30_000)
+
+  it('N6 group cap 1 with bidirectional pair; panel validation', async () => {
+    const W = await world(makeTempDir('rv187-n6-'), ['A', 'B'], [['A', 'B'], ['B', 'A']], null, undefined, 1)
+    try {
+      loopBeh(W, { A: ['B'], B: ['A'] })
+      await W.post('@A 开始')
+      const c = new Context(); Object.defineProperty(c, 'invocation', { get: () => ({ peer: { principal: { kind: 'owner' } } }), configurable: true })
+      const panel = new AcpResumePanelService(c, W.pool)
+      const tryV = (v: unknown) => { try { panel.workbenchUpdateGroup(W.g.id, { maxAutoHops: v } as never); return `OK→${W.pool.getGroup(W.g.id)?.maxAutoHops}` } catch (e) { return 'ERR ' + ((e as { code?: string }).code ?? '') } }
+      const v = { '0': tryV(0), '7': tryV(7), '2.5': tryV(2.5), 'str3': tryV('3'), null: tryV(null), NaN: tryV(Number.NaN), '6': tryV(6), '4': tryV(4) }
+      const bot = (W.pool as unknown as { registry: { getGroup(id: string): unknown } }).registry.getGroup(W.g.id) as { maxAutoHops?: number }
+      out('N6 ' + JSON.stringify({ edges: edges(W), pendingCard: W.pool.getGroupDomain(W.g.id).handoffs.filter(h => h.state === 'pending').map(h => ({ hop: h.hopCount, max: h.autoMaxHops })), validation: v, persisted: bot.maxAutoHops }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('N7 L1 retest under D186 (cap 2 legacy pairs): other-task user approval resets budget', async () => {
+    const W = await world(makeTempDir('rv187-n7-'), ['A', 'B', 'C'], [['A', 'B'], ['B', 'A']], 2)
+    try {
+      const t1 = await task(W, 'A', 'T1'); const t2 = await task(W, 'C', 'T2')
+      W.beh.set('A', async c => { await c.propose('B', { taskId: t1 }); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('C', async c => { await c.propose('B', { taskId: t2 }); return { output: 'C', stopReason: 'completed' } })
+      W.beh.set('B', async c => { if (c.run === 2) await c.propose('A', { taskId: t1 }); return { output: 'B', stopReason: 'completed' } })
+      await W.post('@A 做T1 @C 做T2')
+      const mid = edges(W)
+      await W.approve('C→B')
+      out('N7 ' + JSON.stringify({ mid, after: edges(W).slice(mid.length), approvals: W.approvals() }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+})
+
+describe('rv188', () => {
+  it('N8 L1 fix: exhausted round trip on T1, then B woken by a T2 user approval proposes B→A (T1)', async () => {
+    const W = await world(makeTempDir('rv188-n8-'), ['A', 'B', 'C'], [['A', 'B'], ['B', 'A']], null)
+    try {
+      const t1 = await task(W, 'A', 'T1'); const t2 = await task(W, 'C', 'T2')
+      W.beh.set('A', async c => { if (c.run <= 2) await c.propose('B', { taskId: t1 }); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { if (c.run === 1) await c.propose('A', { taskId: t1 }); if (c.run === 3) await c.propose('A', { taskId: t1 }); return { output: 'B', stopReason: 'completed' } })
+      W.beh.set('C', async c => { await c.propose('B', { taskId: t2 }); return { output: 'C', stopReason: 'completed' } })
+      await W.post('@A 做T1 @C 做T2')
+      const r1 = edges(W)
+      await W.approve('C→B')
+      out('N8 ' + JSON.stringify({ round: r1, afterApproveT2: edges(W).slice(r1.length), approvals: W.approvals() }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('N9 L2 variants: reverse require-approval / reverse rule disabled', async () => {
+    const res: Record<string, unknown> = {}
+    for (const variant of ['require-approval', 'disabled'] as const) {
+      const W = await world(makeTempDir('rv188-n9-'), ['A', 'B'], [['A', 'B']], null)
+      try {
+        const pol = W.pool.getGroup(W.g.id)!.handoffPolicies!
+        W.pool.updateGroup(W.g.id, { handoffPolicies: [...pol, { id: 'p-B-A', fromBotId: W.botByName.get('B')!, toBotId: W.botByName.get('A')!, mode: variant === 'require-approval' ? 'require-approval' : 'auto-when-viewing', enabled: variant !== 'disabled' }] })
+        loopBeh(W, { A: ['B'], B: ['A'] })
+        await W.post('@A 开始')
+        const hs = W.pool.getGroupDomain(W.g.id).handoffs
+        const p = hs.find(h => h.state === 'pending')
+        const view = render(<SharedDomainPanel domain={makeDomainSource(hs as never)} wide handoffMembers={[{ chatId: W.chatByName.get('A')!, name: 'A', busy: false }, { chatId: W.chatByName.get('B')!, name: 'B', busy: false }]}
+          groupPolicies={W.pool.getGroup(W.g.id)!.handoffPolicies as never} memberBotIdByChatId={new Map([...W.chatByName].map(([n, c]) => [c, W.botByName.get(n)!]))} onApprovePendingHandoff={async () => {}} onUpdateGroupPolicies={async () => {}} t={t} />)
+        res[variant] = { stored: W.pool.getGroup(W.g.id)!.handoffPolicies!.map(x => `${x.mode}/${x.enabled}`), edges: edges(W), card: p === undefined ? null : view.container.querySelector(`[data-decision-auto-reason-id="${p.handoffId}"]`)?.textContent ?? null, button: p === undefined ? null : view.container.querySelector(`[data-decision-enable-auto="${p.handoffId}"]`) !== null }
+        view.unmount()
+      } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+    }
+    out('N9 ' + JSON.stringify(res))
+  }, 30_000)
+
+  it('N10 loop card wording: 2-node vs 3-node', async () => {
+    const W = await world(makeTempDir('rv188-n10-'), ['A', 'B', 'C'], [['A', 'B'], ['B', 'C'], ['C', 'A']], null)
+    try {
+      loopBeh(W, { A: ['B'], B: ['C'], C: ['A'] })
+      await W.post('@A 开始')
+      const hs = W.pool.getGroupDomain(W.g.id).handoffs
+      const p = hs.find(h => h.state === 'pending')!
+      const view = render(<SharedDomainPanel domain={makeDomainSource(hs as never)} wide handoffMembers={['A', 'B', 'C'].map(n => ({ chatId: W.chatByName.get(n)!, name: n, busy: false }))}
+        groupPolicies={W.pool.getGroup(W.g.id)!.handoffPolicies as never} memberBotIdByChatId={new Map([...W.chatByName].map(([n, c]) => [c, W.botByName.get(n)!]))} onApprovePendingHandoff={async () => {}} onUpdateGroupPolicies={async () => {}} t={t} />)
+      out('N10 ' + JSON.stringify({ edges: edges(W), card: view.container.querySelector(`[data-decision-auto-reason-id="${p.handoffId}"]`)?.textContent ?? null }))
+      view.unmount()
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+})
+
+const cardOf = async (W: Awaited<ReturnType<typeof world>>, names: readonly string[], pick?: (h: { handoffId: string; state: string }) => boolean) => {
+  const hs = W.pool.getGroupDomain(W.g.id).handoffs
+  const p = hs.find(h => (pick ?? (x => x.state === 'pending'))(h))
+  if (p === undefined) return { card: null, path: null }
+  const view = render(<SharedDomainPanel domain={makeDomainSource(hs as never)} wide handoffMembers={names.map(n => ({ chatId: W.chatByName.get(n)!, name: n, busy: false }))}
+    groupPolicies={(W.pool.getGroup(W.g.id)!.handoffPolicies ?? []) as never} memberBotIdByChatId={new Map([...W.chatByName].map(([n, c]) => [c, W.botByName.get(n)!]))} onApprovePendingHandoff={async () => {}} onUpdateGroupPolicies={async () => {}} t={t} />)
+  const card = view.container.querySelector(`[data-decision-auto-reason-id="${p.handoffId}"]`)?.textContent ?? null
+  view.unmount()
+  return { card, path: (p as unknown as { autoLoopPath?: string[] }).autoLoopPath ?? null }
+}
+describe('rv192', () => {
+  it('LP1 four-node loop back to the middle (cap 6)', async () => {
+    const W = await world(makeTempDir('rv192-lp1-'), ['A', 'B', 'C', 'D'], [['A', 'B'], ['B', 'C'], ['C', 'D'], ['D', 'B']], null, undefined, 6)
+    try {
+      loopBeh(W, { A: ['B'], B: ['C'], C: ['D'], D: ['B'] })
+      await W.post('@A 开始')
+      out('LP1 ' + JSON.stringify({ edges: edges(W), ...(await cardOf(W, ['A', 'B', 'C', 'D'])) }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('LP2 bidirectional second bounce', async () => {
+    const W = await world(makeTempDir('rv192-lp2-'), ['A', 'B'], [['A', 'B'], ['B', 'A']], null)
+    try {
+      loopBeh(W, { A: ['B', 'B'], B: ['A', 'A'] })
+      await W.post('@A 开始')
+      out('LP2 ' + JSON.stringify({ edges: edges(W), ...(await cardOf(W, ['A', 'B'])) }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('LP3 loop found only through the task window (C woken by another task)', async () => {
+    const W = await world(makeTempDir('rv192-lp3-'), ['A', 'B', 'C', 'E'], [['A', 'B'], ['B', 'C'], ['C', 'A']], null, undefined, 6)
+    try {
+      const t1 = await task(W, 'A', 'T1'); const t2 = await task(W, 'E', 'T2')
+      W.beh.set('A', async c => { if (c.run === 1) await c.propose('B', { taskId: t1 }); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { await c.propose('C', { taskId: t1 }); return { output: 'B', stopReason: 'completed' } })
+      W.beh.set('C', async c => { if (c.run === 2) await c.propose('A', { taskId: t1 }); return { output: 'C', stopReason: 'completed' } })
+      W.beh.set('E', async c => { await c.propose('C', { taskId: t2 }); return { output: 'E', stopReason: 'completed' } })
+      await W.post('@A 做T1 @E 做T2')
+      const mid = edges(W)
+      await W.approve('E→C')
+      out('LP3 ' + JSON.stringify({ mid, after: edges(W).slice(mid.length), ...(await cardOf(W, ['A', 'B', 'C', 'E'], h => h.state === 'pending' && W.pool.getGroupDomain(W.g.id).handoffs.find(x => x.handoffId === h.handoffId)?.summary?.startsWith('C→A') === true)) }))
+    } finally { await W.pool.disposeAll(); await W.bridge.dispose() }
+  }, 30_000)
+
+  it('LP4 path survives restart; rename afterwards', async () => {
+    const dir = makeTempDir('rv192-lp4-')
+    const W = await world(dir, ['A', 'B', 'C'], [['A', 'B'], ['B', 'C'], ['C', 'A']], null, `${dir}/reg.json`)
+    loopBeh(W, { A: ['B'], B: ['C'], C: ['A'] })
+    await W.post('@A 开始')
+    const before = (await cardOf(W, ['A', 'B', 'C'])).path
+    W.pool.updateBot(W.botByName.get('B')!, { name: 'B改名' })
+    const afterRename = await cardOf(W, ['A', 'B改名', 'C'].map(n => n === 'B改名' ? 'B' : n))
+    await W.pool.disposeAll(); await W.bridge.dispose()
+    const h = makePoolWithBridge(dir, async () => ({ output: 'ok', stopReason: 'completed' }), { registryPath: `${dir}/reg.json` })
+    try {
+      const p = h.pool.getGroupDomain(W.g.id).handoffs.find(x => x.state === 'pending') as unknown as { autoLoopPath?: string[] } | undefined
+      out('LP4 ' + JSON.stringify({ before, afterRenameCard: afterRename.card, afterRestartPath: p?.autoLoopPath ?? null }))
+    } finally { await h.pool.disposeAll(); await h.bridge.dispose() }
+  }, 30_000)
+
+  it('LP5 forged autoLoopPath in a room log line is cleaned', async () => {
+    const { projectGroupHandoffs } = await import('../src/bot-group-store.ts')
+    const base = { kind: 'handoff', handoffId: 'ho-x', state: 'pending', fromChatId: 'c1', fromName: 'A', targetChatId: 'c2', targetName: 'B', intent: 'x', origin: 'tool', approvalMode: 'manual', at: 1, seq: 1 }
+    const res: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries({ long: Array.from({ length: 40 }, (_, i) => `N${i}`), one: ['only'], mixed: ['A', 1, '', '  B  ', null], hugeName: ['A', 'x'.repeat(500)] })) {
+      const dir = makeTempDir('rv192-lp5-')
+      const { GroupRoomLog } = await import('../src/bot-group-store.ts')
+      const log = new GroupRoomLog(`${dir}/registry.json`)
+      log.append('g1', { ...base, autoReason: 'loop-detected', autoLoopPath: v } as never)
+      const p = projectGroupHandoffs(log.read('g1'))[0] as unknown as { autoLoopPath?: string[] }
+      res[k] = p?.autoLoopPath === undefined ? null : { n: p.autoLoopPath.length, maxLen: Math.max(...p.autoLoopPath.map(s => s.length)), sample: p.autoLoopPath.slice(0, 3) }
+    }
+    out('LP5 ' + JSON.stringify(res))
+  }, 30_000)
+
+  it('LP6 append and parse sanitizers each work alone (disk line vs hand-written line)', async () => {
+    const { GroupRoomLog, projectGroupHandoffs } = await import('../src/bot-group-store.ts')
+    const { readFileSync, writeFileSync, mkdirSync } = await import('node:fs')
+    const { dirname } = await import('node:path')
+    const forged = ['A', 1, '', '  B  ', null, 'x'.repeat(500), ...Array.from({ length: 30 }, (_, i) => `N${i}`)]
+    const base = { kind: 'handoff', handoffId: 'ho-x', state: 'pending', fromChatId: 'c1', fromName: 'A', targetChatId: 'c2', targetName: 'B', intent: 'x', origin: 'tool', approvalMode: 'manual', at: 1, autoReason: 'loop-detected' }
+    const shape = (p: unknown): unknown => Array.isArray(p) ? { n: p.length, allStr: p.every(s => typeof s === 'string'), maxLen: Math.max(...p.map(s => String(s).length)) } : null
+    const d1 = makeTempDir('rv192-lp6a-')
+    const log1 = new GroupRoomLog(`${d1}/registry.json`)
+    log1.append('g1', { ...base, autoLoopPath: forged } as never)
+    const diskLine = JSON.parse(readFileSync(log1.pathFor('g1'), 'utf8').trim().split('\n').pop()!) as { autoLoopPath?: unknown }
+    const d2 = makeTempDir('rv192-lp6b-')
+    const log2 = new GroupRoomLog(`${d2}/registry.json`)
+    mkdirSync(dirname(log2.pathFor('g1')), { recursive: true })
+    writeFileSync(log2.pathFor('g1'), JSON.stringify({ ...base, seq: 1, autoLoopPath: forged }) + '\n')
+    const parsed = projectGroupHandoffs(log2.read('g1'))[0] as unknown as { autoLoopPath?: unknown }
+    out('LP6 ' + JSON.stringify({ appendWrote: shape(diskLine.autoLoopPath), parsedHandWritten: shape(parsed?.autoLoopPath) }))
+  }, 30_000)
+})

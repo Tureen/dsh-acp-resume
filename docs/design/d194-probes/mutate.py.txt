@@ -1,0 +1,54 @@
+import os, subprocess, sys, re
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-230c/'
+P='src/pool.ts'; S='src/bot-group-store.ts'; U='src/client/SharedDomainPanel.tsx'; W='src/client/workbench-source.ts'
+M={
+ 'edges-off': (P, "        walkedEdges.push({ from: cursorHandoff.fromChatId, to: cursorHandoff.targetChatId })\n", ""),
+ 'last-to-first': (P, "chainCtx.autoPathChatIds.lastIndexOf(handoff.targetChatId)", "chainCtx.autoPathChatIds.indexOf(handoff.targetChatId)"),
+ 'cycle-slice-off': (P, "...chainCtx.autoPathChatIds.slice(cycleStart), handoff.targetChatId]", "...chainCtx.autoPathChatIds, handoff.targetChatId]"),
+ 'names-off': (P, "autoLoopPath = cycleIds.slice(0, 16).map(nameOf)", "autoLoopPath = cycleIds.slice(0, 16)"),
+ 'same-path-off': (P, "        || !sameLoopPath\n", ""),
+ 'append-path-off': (P, "          ...(autoLoopPath === undefined ? {} : { autoLoopPath }),\n", ""),
+ 'store-append-raw': (S, "              const cleaned = draft.autoLoopPath\n                .filter((s): s is string => typeof s === 'string' && s.trim() !== '')\n                .slice(0, 16)\n                .map(s => clipChars(s.trim(), WORKBENCH_NAME_MAX_CHARS))\n", "              const cleaned = draft.autoLoopPath as string[]\n"),
+ 'parse-raw': (S, "          const cleaned = raw['autoLoopPath']\n            .filter((s): s is string => typeof s === 'string' && s.trim() !== '')\n            .slice(0, 16)\n            .map(s => clipChars(s.trim(), WORKBENCH_NAME_MAX_CHARS))\n          return cleaned.length >= 2 ? cleaned : undefined", "          const cleaned = raw['autoLoopPath'] as string[]\n          return cleaned.length >= 1 ? cleaned : undefined"),
+ 'parse-drop': (S, "      ...(autoLoopPath === undefined ? {} : { autoLoopPath }),\n      ...(approvedPostSeq", "      ...(approvedPostSeq"),
+ 'proj-merge-off': (S, "      if (entry.autoLoopPath !== undefined && entry.autoLoopPath.length >= 2) prev.autoLoopPath = entry.autoLoopPath\n", ""),
+ 'proj-out-off': (S, "      ...(item.autoLoopPath === undefined ? {} : { autoLoopPath: item.autoLoopPath }),\n", ""),
+ 'ui-2node': (U, "(h.autoLoopPath !== undefined && h.autoLoopPath.length >= 2", "(false"),
+ 'eq-path-off': (W, "    && (a.autoLoopPath?.length ?? 0) === (b.autoLoopPath?.length ?? 0)\n    && (a.autoLoopPath === undefined || a.autoLoopPath.every((n, i) => b.autoLoopPath?.[i] === n))\n", ""),
+ 'eq-reason-off': (W, "    && a.autoReason === b.autoReason\n    && a.autoMaxHops === b.autoMaxHops\n", ""),
+ 'r188-task-window-edges-off': (P, "          recordPolicyEdge(e.handoff)\n", ""),
+ 'r188-l2-no-require-approval': (S, "        if (forwardPol !== undefined && forwardPol.mode === 'require-approval') {\n          return { allowed: false, reason: 'require-approval', policyId: forwardPol.id }\n        }\n", ""),
+ 'r188-l2-ignores-budget': (S, "      } else if (!hasForwardAuto && hasReverseAuto && withinRoundTripBudget) {", "      } else if (!hasForwardAuto && hasReverseAuto) {"),
+ 'r188-changed-cmp-back': ('src/client/WorkbenchModals.tsx', "      const maxHopsChanged = clampedGroupHops !== (group.maxAutoHops ?? 3)", "      const maxHopsChanged = clampedGroupHops !== (group.maxAutoHops ?? 2)"),
+}
+TESTS=['tests/d186-group-hops-and-roundtrip.spec.tsx','tests/d185-handoff-checkpoint-reset.spec.tsx','tests/d182-unconditional-auto-handoff.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx','tests/d175-reverify-fixes.spec.tsx','tests/d183-reverify-fixes.spec.tsx','tests/d189-shared-domain-evolution.spec.tsx']
+TESTS=[t for t in TESTS if os.path.exists(R+t)]
+mode=os.environ.get('MODE','suite')
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+norm=lambda s: re.sub(r'(ho|chat|grp|bot|rem)-[0-9a-f-]+|\d{13}','X',s)
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if mode=='probe':
+            try: os.remove('/tmp/d194/probe-m.txt')
+            except FileNotFoundError: pass
+            pf=R+'tests/rv192-a.spec.tsx'
+            subprocess.run(['sed','-i','','s#/tmp/d192/a-probe.txt#/tmp/d194/probe-m.txt#',pf])
+            subprocess.run(['./node_modules/.bin/vitest','run','tests/rv192-a.spec.tsx','-t','rv188 N10|rv192'],cwd=R,env=env,capture_output=True,text=True,timeout=300)
+            subprocess.run(['sed','-i','','s#/tmp/d194/probe-m.txt#/tmp/d192/a-probe.txt#',pf])
+            base={l.split(' ')[0]:norm(l) for l in open('/tmp/d192/a-probe.txt') if re.match(r'^(N10|LP[124-9]) ',l)}
+            got={l.split(' ')[0]:norm(l) for l in open('/tmp/d194/probe-m.txt')} if os.path.exists('/tmp/d194/probe-m.txt') else {}
+            print(name,'PROBE-DIFF',[k for k in base if base[k]!=got.get(k)], flush=True); continue
+        if mode=='full':
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv192-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(('FULL ' if mode=='full' else '')+name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)
+print('suites', TESTS)
