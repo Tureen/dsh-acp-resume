@@ -11305,12 +11305,27 @@ export class AcpSessionPool {
     }, open, signal)
   }
 
+  /**
+   * The backend a Bot-backed chat should run on *now* (D192 / D193 H1+M1): the Bot's own backend when it
+   * set one; otherwise what a new chat would be routed to today (`defaultBackend` / Kiro-missing fallback),
+   * so 「切回默认」 is a visible switch and an unset Bot follows routing instead of drifting to the
+   * `default` constant. Chats without a Bot keep the backend they were created with.
+   */
+  private effectiveBackendFor(entry: RegistryEntry, bot: BotProfile | undefined): string | undefined {
+    if (bot === undefined) return entry.backend
+    if (bot.backend !== undefined) return bot.backend
+    return this.opts.dispatch?.newChatDefault?.() ?? entry.backend
+  }
+
   private assertSameAgent(entry: RegistryEntry): void {
     // D192: resolve against the Bot's current backend too, so a backend switch that only differs by
     // `env` (same command/args) is still caught here and routed to 换新会话 instead of silently
     // running the old session with the old environment.
     const botForAgent = entry.botId === undefined ? undefined : this.registry.getBot(entry.botId)
-    const backendForAgent = botForAgent === undefined ? entry.backend : (botForAgent.backend ?? entry.backend)
+    // A Bot's EFFECTIVE backend: its own if set, else what a new chat would be routed to today (the UI
+    // default is `undefined`). Comparing against that (not the session's stale backend) is what makes
+    // 「切回默认」 visible to the guard — and keeps a routed-but-unset Bot quiet while routing is stable.
+    const backendForAgent = this.effectiveBackendFor(entry, botForAgent)
     const { backend, command, args } = this.resolveSpawnSpec({ ...entry, backend: backendForAgent })
     // The backend NAME is part of the identity (D192): two blocks may share command/args and differ
     // only by `env` (agy vs agy-release carrying GITHUB_TOKEN). A saved session from the other block
@@ -11503,8 +11518,7 @@ export class AcpSessionPool {
     // `backend` at creation, so resolve against the Bot's current backend when the chat has one;
     // a backend missing from config throws here (before the upsert), leaving the old entry intact.
     const bot = current.botId === undefined ? undefined : this.registry.getBot(current.botId)
-    const backendForReset = bot === undefined ? current.backend : (bot.backend ?? null)
-    const resolved = this.resolveSpawnSpec({ ...current, backend: backendForReset ?? undefined })
+    const resolved = this.resolveSpawnSpec({ ...current, backend: this.effectiveBackendFor(current, bot) })
     this.registry.upsert({
       ...current,
       backend: resolved.backend.name,

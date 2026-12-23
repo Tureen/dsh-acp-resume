@@ -2559,6 +2559,7 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 ### D192 · 「换新会话」按 Bot 当前后端重绑；后端名纳入会话身份（2026-12-23，2.3.3）
 - **问题**：会话 `entry.backend` 在建会话时冻结。在 Bot 设置里换后端（如 `agy` → 带 `GITHUB_TOKEN` 的 `agy-release`）只改 `BotProfile.backend`；`resetChatSession` 用会话的 `backend` 解析 spawn spec，新会话仍跑旧后端、拿不到新后端块的 `env`。两个后端命令/参数相同只差 `env` 时，`assertSameAgent` 也放行——切换后未换新会话直接发送会**静默用旧环境**继续。
 - **决策**：① `resetChatSession` 对有 `botId` 的会话按 `BotProfile.backend` 解析并**持久化**新 `backend`（无 Bot 的 1.x 会话不变）；后端不在配置里则 `resolveSpawnSpec` 在 upsert 前抛 `unavailable backend`，旧条目不动。② `assertSameAgent` 把**后端名**纳入身份：与当前解析后端名不等即按「运行模式或启动参数已变更，请先换新会话」拦截，不比 `env` 内容。比较用解析时的后端键而非 `BackendSpec.name`（测试夹具可不填 `name`）。
+- **D193 修订（独立复验，2026-12-23）**：两处统一走 `effectiveBackendFor(entry, bot)`——Bot 显式 backend 用它；未选（UI 默认 `undefined`）用 **新建默认路由** `dispatch.newChatDefault()`，回落会话 backend；无 Bot 用会话 backend。修了 lead 初版两个洞：H1 `bot.backend ?? null` 把未选后端的 Bot 换新会话后漂到 `default` 常量、绕过 `defaultBackend`/Kiro 缺失回落；M1 `?? entry.backend` 让「切回默认」对守卫不可见——切回后直接 send 不拦且仍带旧后端的 `env`（凭据残留）。现在切回默认 = 一次可见切换，reset 前拦、reset 后走新建默认且旧 env 消失。
 - **边界**：`updateBot` 本就拒未知后端名（第一道门）；「Bot 合法切换后配置块被撤」只能靠重写注册表 + 重建池制造，由隔离 DSH 覆盖，不进单测。
 - **来源**：发布员 Bot 入职时发现——`agy-release` 配好、重启、改后端、换新会话后 `GITHUB_TOKEN` 仍为空。
 

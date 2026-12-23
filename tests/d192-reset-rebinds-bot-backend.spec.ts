@@ -102,6 +102,73 @@ describe('D192: resetChatSession rebinds to the Bot\'s current backend', () => {
     expect(rec?.args).toContain('--from=agy-release')
   }, 60_000)
 
+  it('D193 H1: a Bot created WITHOUT an explicit backend keeps the routed backend across reset (never drifts to the `default` constant)', async () => {
+    const dir = tempDir('d192-no-backend-')
+    const seen: Array<{ argv: string[]; env: NodeJS.ProcessEnv }> = []
+    const spawn = recordingSpawn(seen)
+    const storePath = join(dir, 'mock-sessions.json')
+    // Top-level block is `default`; new-chat routing sends new chats to `agy` (prod: defaultBackend:'agy',
+    // or the Kiro-missing fallback). The UI creates Bots with backend === undefined (the common case).
+    const backends = new Map<string, BackendSpec>([
+      ['default', backend('default', 'top', spawn, undefined, storePath)],
+      ['agy', backend('agy', 'agy', spawn, undefined, storePath)],
+      ['agy-release', backend('agy-release', 'agy-release', spawn, { GITHUB_TOKEN: 'ghp_test_release' }, storePath)],
+    ])
+    // Production routes new chats through `dispatch.route` (defaultBackend / Kiro-missing fallback);
+    // model that: an unset backend resolves to `agy`, never to the top-level `default` block.
+    const dispatch = { route: (backend?: string) => ({ backend: backend ?? 'agy' }) }
+    const pool = new AcpSessionPool({ specBase: backends.get('default')!.specBase, backends, registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, defaultBackend: 'agy', dispatch })
+    pools.push(pool)
+    const bot = pool.createBot({ name: '未选后端', purpose: 'x', defaultCwd: dir })
+    expect(pool.getBot(bot.id)?.backend).toBeUndefined()
+    const started = await pool.startBotChat(bot.id)
+    expect(pool.chatInfo(started.chatId)?.backend).toBe('agy')
+    expect(seen.at(-1)?.argv).toContain('--from=agy')
+
+    await pool.resetChatSession(started.chatId)
+    const reply = await pool.send(started.chatId, 'ping after reset')
+    expect(reply.stopReason).toBe('completed')
+    // Still on the routed backend — not `default`, not `defaultBackend` re-resolved, just unchanged.
+    expect(pool.chatInfo(started.chatId)?.backend).toBe('agy')
+    expect(seen.at(-1)?.argv).toContain('--from=agy')
+    const persisted = JSON.parse(readFileSync(join(dir, 'registry.json'), 'utf8')) as { sessions: Array<{ chatId: string; backend?: string; args: string[] }> }
+    const rec = persisted.sessions.find(c => c.chatId === started.chatId)
+    expect(rec?.backend).toBe('agy')
+    expect(rec?.args).toContain('--from=agy')
+  }, 60_000)
+
+  it('D193 M1: 「切回默认」(updateBot backend:null) is a real switch — pre-reset send is refused, post-reset runs on the new-chat default with NO leftover env', async () => {
+    const dir = tempDir('d192-back-to-default-')
+    const seen: Array<{ argv: string[]; env: NodeJS.ProcessEnv }> = []
+    const spawn = recordingSpawn(seen)
+    const storePath = join(dir, 'mock-sessions.json')
+    const backends = new Map<string, BackendSpec>([
+      ['default', backend('default', 'top', spawn, undefined, storePath)],
+      ['agy-release', backend('agy-release', 'agy-release', spawn, { GITHUB_TOKEN: 'ghp_test_release' }, storePath)],
+    ])
+    const dispatch = { route: (backend?: string) => ({ backend: backend ?? 'default' }), newChatDefault: () => 'default' }
+    const pool = new AcpSessionPool({ specBase: backends.get('default')!.specBase, backends, registryPath: join(dir, 'registry.json'), idleTimeoutMs: 60_000, defaultBackend: 'default', dispatch })
+    pools.push(pool)
+    const bot = pool.createBot({ name: '发布员', purpose: '发版', backend: 'agy-release', defaultCwd: dir })
+    const started = await pool.startBotChat(bot.id)
+    expect(seen.at(-1)?.env.GITHUB_TOKEN).toBe('ghp_test_release')
+
+    // User picks 「默认」 in Bot Settings.
+    pool.updateBot(bot.id, { backend: null })
+    expect(pool.getBot(bot.id)?.backend).toBeUndefined()
+
+    // The saved session still belongs to the credential-carrying block: refuse, never run it with the old env.
+    await expect(pool.send(started.chatId, 'ping before reset')).rejects.toThrow(/换新会话/)
+    expect(seen.filter(s => s.env.GITHUB_TOKEN === 'ghp_test_release')).toHaveLength(1)
+
+    await pool.resetChatSession(started.chatId)
+    const reply = await pool.send(started.chatId, 'ping after reset')
+    expect(reply.stopReason).toBe('completed')
+    expect(seen.at(-1)?.argv).toContain('--from=top')
+    expect(seen.at(-1)?.env.GITHUB_TOKEN).toBeUndefined()
+    expect(pool.chatInfo(started.chatId)?.backend).toBe('default')
+  }, 60_000)
+
   it('a 1.x chat with no Bot keeps its own backend across reset (nothing to follow)', async () => {
     const dir = tempDir('d192-legacy-')
     const seen: Array<{ argv: string[]; env: NodeJS.ProcessEnv }> = []
