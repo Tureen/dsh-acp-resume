@@ -1,0 +1,238 @@
+/**
+ * D193 独立复验探针(真池 + 真子进程,仿 tests/d192 与 d164 的 makePool)。
+ *
+ * 运行方式(vitest 默认只收 tests/**,本文件带 .txt 后缀不进基线):
+ *   cp docs/design/d193-probes/d193-probes.spec.ts.txt tests/d193-probes.tmp.spec.ts
+ *   ./node_modules/.bin/vitest run tests/d193-probes.tmp.spec.ts
+ *   rm tests/d193-probes.tmp.spec.ts
+ *
+ * 每个用例用 console.log('D193-PROBE ...') 打一行 JSON,复验报告按这行引用实测值。
+ * 断言写的是「D192 修后当前行为」——期望值与报告里的判断可能相反,以 PROBE 行为准。
+ */
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
+import { AcpSessionPool, type BackendSpec } from '../src/pool.ts'
+import { nodeSpawn } from './helpers/node-spawn.ts'
+
+const mockServer = fileURLToPath(new URL('./mock-acp-server.ts', import.meta.url))
+const dirs: string[] = []
+const pools: AcpSessionPool[] = []
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+
+type Spawn = (spec: Parameters<typeof nodeSpawn>[0]) => ReturnType<typeof nodeSpawn>
+type Seen = { argv: string[]; env: NodeJS.ProcessEnv }
+
+afterEach(async () => {
+  for (const pool of pools.splice(0)) await pool.disposeAll()
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+/** 后端块:用 `--from=<marker>` 区分 argv;`env` 可带凭据。 */
+function backend(name: string, marker: string, spawn: Spawn, storePath: string, extra: { env?: Record<string, string>; variants?: BackendSpec['variants'] } = {}): BackendSpec {
+  const args = [mockServer, `--from=${marker}`]
+  return {
+    name,
+    description: marker,
+    specBase: { command: process.execPath, args, permission: 'allow' as const, env: { MOCK_SESSION_STORE: storePath, ...(extra.env ?? {}) }, disposeEofGraceMs: 250, disposeGraceMs: 250, spawn },
+    rawArgs: args,
+    agentEngine: 'none',
+    modelSelect: 'flag',
+    ...(extra.variants === undefined ? {} : { variants: extra.variants }),
+  }
+}
+
+/** 记录 spawn 的 argv/env;剥掉 `--from=…`/`--runtime …` 再交给 Node mock。 */
+function recordingSpawn(seen: Seen[]): Spawn {
+  return (spec) => {
+    seen.push({ argv: [...spec.argv], env: { ...spec.env } })
+    return nodeSpawn({ ...spec, argv: [spec.argv[0]!, mockServer] })
+  }
+}
+
+/**
+ * 三后端池:`default`(顶层命令块,marker `top`)、`agy`、`agy-release`(带 GITHUB_TOKEN)。
+ * `routeTo` 模拟生产里 `defaultBackend` 固定到某后端:未指定后端的新会话都被路由过去
+ * (生产对应 BackendReadinessService.route(undefined) → preferred)。
+ */
+function makePool(dir: string, routeTo: string, extra: { variants?: BackendSpec['variants'] } = {}) {
+  const seen: Seen[] = []
+  const spawn = recordingSpawn(seen)
+  const storePath = join(dir, 'mock-sessions.json')
+  const top = backend('default', 'top', spawn, storePath, extra)
+  // `default` 显式进 Map(Map 构造后写覆盖池自动补的那条),这样 variants 能挂到顶层块上(探针 D 需要)。
+  const backends = new Map<string, BackendSpec>([
+    ['default', top],
+    ['agy', backend('agy', 'agy', spawn, storePath)],
+    ['agy-release', backend('agy-release', 'agy-release', spawn, storePath, { env: { GITHUB_TOKEN: 'ghp_test_release' } })],
+  ])
+  const pool = new AcpSessionPool({
+    specBase: top.specBase,
+    backends,
+    registryPath: join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    dispatch: { route: (requested?: string) => ({ backend: requested ?? routeTo }) },
+  })
+  pools.push(pool)
+  return { pool, seen, registryPath: join(dir, 'registry.json') }
+}
+
+function persisted(registryPath: string, chatId: string) {
+  const raw = JSON.parse(readFileSync(registryPath, 'utf8')) as { sessions: Array<Record<string, unknown>> }
+  return raw.sessions.find(s => s.chatId === chatId)
+}
+
+function probe(label: string, data: Record<string, unknown>): void {
+  console.log(`D193-PROBE ${JSON.stringify({ label, ...data })}`)
+}
+
+describe('D193 probes · resetChatSession / assertSameAgent (D192 fix)', () => {
+  it('A · Bot 无显式 backend + 新建默认路由到 agy:start 在 agy,reset 后 entry.backend 漂到 default(顶层块)', async () => {
+    const dir = tempDir('d193-a-')
+    const { pool, seen, registryPath } = makePool(dir, 'agy')
+    const bot = pool.createBot({ name: '默认Bot', purpose: '', defaultCwd: dir })
+    const started = await pool.startBotChat(bot.id)
+    await pool.send(started.chatId, 'warm')
+    const before = pool.chatInfo(started.chatId)?.backend
+    probe('A.1 建会话(无 dispatch 之外的区别)', { botBackend: pool.getBot(bot.id)?.backend ?? null, entryBackend: before, spawned: seen.at(-1)?.argv.filter(a => a.startsWith('--from=')) })
+
+    await pool.resetChatSession(started.chatId)
+    const afterReset = pool.chatInfo(started.chatId)?.backend
+    const reply = await pool.send(started.chatId, 'after reset')
+    probe('A.2 reset 后', { entryBackend: afterReset, stopReason: reply.stopReason, spawned: seen.at(-1)?.argv.filter(a => a.startsWith('--from=')), persistedBackend: persisted(registryPath, started.chatId)?.backend })
+    expect(before).toBe('agy')
+    expect(afterReset).toBe('default')
+    expect(seen.at(-1)?.argv).toContain('--from=top')
+  }, 60_000)
+
+  it('A′ · Bot 从 agy-release 切回「默认」(backend:null):send 不拦、仍带 GITHUB_TOKEN;reset 后落到 default 而非新建默认 agy', async () => {
+    const dir = tempDir('d193-a2-')
+    const { pool, seen, registryPath } = makePool(dir, 'agy')
+    const bot = pool.createBot({ name: '发布员', purpose: '', backend: 'agy-release', defaultCwd: dir })
+    const started = await pool.startBotChat(bot.id)
+    await pool.send(started.chatId, 'warm')
+    pool.updateBot(bot.id, { backend: null })
+    let sendError: string | null = null
+    try { await pool.send(started.chatId, 'after switch to 默认') } catch (error) { sendError = (error as Error).message }
+    probe('A′.1 切回默认后直接 send', { botBackend: pool.getBot(bot.id)?.backend ?? null, entryBackend: pool.chatInfo(started.chatId)?.backend, sendError, spawnedEnv: seen.at(-1)?.env.GITHUB_TOKEN ?? null, spawned: seen.at(-1)?.argv.filter(a => a.startsWith('--from=')) })
+
+    await pool.resetChatSession(started.chatId)
+    const reply = await pool.send(started.chatId, 'after reset')
+    probe('A′.2 reset 后', { entryBackend: pool.chatInfo(started.chatId)?.backend, stopReason: reply.stopReason, spawnedEnv: seen.at(-1)?.env.GITHUB_TOKEN ?? null, spawned: seen.at(-1)?.argv.filter(a => a.startsWith('--from=')), persistedBackend: persisted(registryPath, started.chatId)?.backend })
+    expect(sendError).toBeNull()
+    expect(seen.at(-1)?.argv).toContain('--from=top')
+  }, 60_000)
+
+  it('B · 四条建会话路径的 entry.backend vs bot.backend,建完立刻 send 不被 assertSameAgent 误拦', async () => {
+    const dir = tempDir('d193-b-')
+    const { pool, seen } = makePool(dir, 'agy')
+    const rows: Array<Record<string, unknown>> = []
+    const trySend = async (chatId: string): Promise<string | null> => {
+      try { return (await pool.send(chatId, 'ping')).stopReason } catch (error) { return (error as Error).message }
+    }
+    const record = (path: string, botId: string, chatId: string, stop: string | null) => rows.push({
+      path, botBackend: pool.getBot(botId)?.backend ?? null, entryBackend: pool.chatInfo(chatId)?.backend ?? null, spawned: seen.at(-1)?.argv.find(a => a.startsWith('--from=')), stopOrError: stop === 'completed' ? 'completed' : stop,
+    })
+
+    // B1 D164 created-fresh:无会话 Bot(无显式 backend)入群 → 走路由到 agy
+    const groupA = pool.createGroup({ name: 'A组', defaultCwd: dir, members: [] })
+    const freshBot = pool.createBot({ name: '空壳Bot', purpose: '', defaultCwd: dir })
+    const b1 = await pool.addGroupBot(groupA.id, freshBot.id)
+    record('B1 D164 created-fresh(bot 无 backend, 路由→agy)', freshBot.id, b1.chatId, await trySend(b1.chatId))
+    expect(b1.sessionDisposition).toBe('created-fresh')
+
+    // B2 D164 taken-over:有直聊会话(显式 agy-release)的 Bot 入群 → 同 chatId
+    const takeoverBot = pool.createBot({ name: '接管Bot', purpose: '', backend: 'agy-release', defaultCwd: dir })
+    const b2Started = await pool.startBotChat(takeoverBot.id)
+    const b2 = await pool.addGroupBot(groupA.id, takeoverBot.id)
+    record('B2 D164 taken-over(bot=agy-release)', takeoverBot.id, b2.chatId, await trySend(b2.chatId))
+    expect(b2.chatId).toBe(b2Started.chatId)
+    expect(b2.sessionDisposition).toBe('taken-over')
+
+    // B3 D106 fork:已在 A 组的 Bot 加入 B 组 → fork 出新 Bot(继承 backend)并新建会话
+    const groupB = pool.createGroup({ name: 'B组', defaultCwd: dir, members: [] })
+    const b3 = await pool.addGroupBot(groupB.id, takeoverBot.id)
+    record('B3 D106 fork(继承 agy-release)', b3.forkedBot!.id, b3.chatId, await trySend(b3.chatId))
+    expect(b3.sessionDisposition).toBe('forked')
+    // B3′ fork 一个「无显式 backend」的 Bot:forkedBot.backend 仍 undefined,新会话按路由落 agy
+    const b3b = await pool.addGroupBot(groupB.id, freshBot.id)
+    record('B3′ D106 fork(继承 undefined, 路由→agy)', b3b.forkedBot!.id, b3b.chatId, await trySend(b3b.chatId))
+
+    // B4 D178 promote:1.x 会话(显式 agy-release、有 ownerSessionId)升级为 Bot → bot.backend = entry.backend
+    const ownerChat = await pool.start(dir, undefined, { ownerSessionId: 'owner-main-1', label: '调研员', backend: 'agy-release' })
+    await pool.send(ownerChat.chatId, 'warm')
+    const promoted = pool.promoteChatToBot(ownerChat.chatId, { name: '升级Bot', purpose: '' })
+    record('B4 D178 promote(bot 继承 entry.backend=agy-release)', promoted.bot.id, ownerChat.chatId, await trySend(ownerChat.chatId))
+    expect(pool.chatOwner(ownerChat.chatId)).toBe('owner-main-1')
+
+    // B5 D178 promote 旧版 1.x 记录(无 backend 字段)→ bot.backend 也 undefined,双方都落 default
+    const legacyChat = await pool.start(dir, undefined, { ownerSessionId: 'owner-main-1', label: '旧会话', backend: 'default' })
+    await pool.send(legacyChat.chatId, 'warm')
+    ;(pool as unknown as { registry: { upsert: (r: Record<string, unknown>) => void } }).registry.upsert({ ...persisted(join(dir, 'registry.json'), legacyChat.chatId), backend: undefined })
+    const promotedLegacy = pool.promoteChatToBot(legacyChat.chatId, { name: '旧版升级Bot', purpose: '' })
+    record('B5 D178 promote(v1 记录无 backend, 双方 undefined)', promotedLegacy.bot.id, legacyChat.chatId, await trySend(legacyChat.chatId))
+
+    // B6 D101-B 独立会话:同一 Bot 多个会话(各走 start,路由一致),互不影响
+    const multiBot = pool.createBot({ name: '多会话Bot', purpose: '', defaultCwd: dir })
+    const m1 = await pool.startBotChat(multiBot.id)
+    const m2 = await pool.startBotChat(multiBot.id)
+    record('B6 D101-B 独立会话 #1', multiBot.id, m1.chatId, await trySend(m1.chatId))
+    record('B6 D101-B 独立会话 #2', multiBot.id, m2.chatId, await trySend(m2.chatId))
+    expect(m1.chatId).not.toBe(m2.chatId)
+
+    // B7 v1 记录(无 backend 字段)升级成 Bot 后,用户把 Bot 显式设为 default:左侧 `entry.backend ?? DEFAULT_BACKEND` 必须放行
+    const v1Chat = await pool.start(dir, undefined, { ownerSessionId: 'owner-main-1', label: 'v1 会话', backend: 'default' })
+    await pool.send(v1Chat.chatId, 'warm')
+    ;(pool as unknown as { registry: { upsert: (r: Record<string, unknown>) => void } }).registry.upsert({ ...persisted(join(dir, 'registry.json'), v1Chat.chatId), backend: undefined })
+    const promotedV1 = pool.promoteChatToBot(v1Chat.chatId, { name: 'v1升级Bot', purpose: '' })
+    pool.updateBot(promotedV1.bot.id, { backend: 'default' })
+    record('B7 v1 记录(无 backend)→升级→Bot 显式 default', promotedV1.bot.id, v1Chat.chatId, await trySend(v1Chat.chatId))
+
+    probe('B 四条路径', { rows })
+    for (const row of rows) expect(row.stopOrError, JSON.stringify(row)).toBe('completed')
+  }, 120_000)
+
+  it('C · D178 带 owner 的升级 Bot reset 后:ownerSessionId/botId/promotedFrom 原样保留,面板 ownedChat 仍按 botId 拒认', async () => {
+    const dir = tempDir('d193-c-')
+    const { pool, seen } = makePool(dir, 'agy')
+    const ownerChat = await pool.start(dir, undefined, { ownerSessionId: 'owner-main-1', label: '发布员', backend: 'agy-release' })
+    await pool.send(ownerChat.chatId, 'warm')
+    const { bot } = pool.promoteChatToBot(ownerChat.chatId, { name: '升级Bot', purpose: '' })
+    const before = { owner: pool.chatOwner(ownerChat.chatId), botId: pool.chatBotId(ownerChat.chatId), backend: pool.chatInfo(ownerChat.chatId)?.backend, promotedFrom: pool.getBot(bot.id)?.promotedFrom?.chatId }
+    await pool.resetChatSession(ownerChat.chatId)
+    const after = { owner: pool.chatOwner(ownerChat.chatId), botId: pool.chatBotId(ownerChat.chatId), backend: pool.chatInfo(ownerChat.chatId)?.backend, promotedFrom: pool.getBot(bot.id)?.promotedFrom?.chatId }
+    const reply = await pool.send(ownerChat.chatId, 'after reset')
+    probe('C D178 升级 Bot reset', { before, after, stopReason: reply.stopReason, spawned: seen.at(-1)?.argv.filter(a => a.startsWith('--from=')) })
+    expect(after).toEqual(before)
+    expect(reply.stopReason).toBe('completed')
+  }, 60_000)
+
+  it('D · D119 只换 variant 不换 backend:reset 前后 entry.backend 不变;无 dispatch 时无 backend 的 Bot 也不漂', async () => {
+    const dir = tempDir('d193-d-')
+    const variants: BackendSpec['variants'] = [
+      { id: 'local', label: '本地', args: [], capabilities: { image: true, systemPrompt: true, mcpHttp: true }, default: true },
+      { id: 'edge', label: '云端', args: ['--runtime', 'edge'], capabilities: { image: false, systemPrompt: false, mcpHttp: false } },
+    ]
+    const { pool, seen, registryPath } = makePool(dir, 'agy', { variants })
+    const bot = pool.createBot({ name: '灵基助手', purpose: '', backend: 'default', variant: 'local', defaultCwd: dir })
+    const started = await pool.startBotChat(bot.id)
+    await pool.send(started.chatId, 'warm')
+    const before = pool.chatInfo(started.chatId)?.backend
+    pool.updateBot(bot.id, { variant: 'edge' })
+    let guarded: string | null = null
+    try { await pool.send(started.chatId, 'after variant switch') } catch (error) { guarded = (error as Error).message }
+    await pool.resetChatSession(started.chatId)
+    const reply = await pool.send(started.chatId, 'after reset')
+    probe('D.1 D119 variant 切换', { before, guarded: guarded === null ? null : 'guarded(换新会话)', after: pool.chatInfo(started.chatId)?.backend, args: seen.at(-1)?.argv.filter(a => a !== process.execPath && a !== mockServer), persistedBackend: persisted(registryPath, started.chatId)?.backend, stopReason: reply.stopReason })
+    expect(before).toBe('default')
+    expect(pool.chatInfo(started.chatId)?.backend).toBe('default')
+    expect(seen.at(-1)?.argv).toContain('--runtime')
+  }, 60_000)
+})
