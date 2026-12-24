@@ -367,9 +367,11 @@ export type GroupHandoffPolicyDecision =
   | { readonly allowed: false; readonly reason: GroupHandoffPolicyDenyReason; readonly policyId?: string; readonly maxAutoHops?: number }
 
 /**
- * Pure policy gate evaluating whether a pending structured handoff qualifies for automatic approval (D132 / D174 / 2.3.2 / D186 / D199):
+ * Pure policy gate evaluating whether a pending structured handoff qualifies for automatic approval (D132 / D174 / 2.3.2 / D186 / D199 / D202):
  * - Prose `@Peer` fallbacks (`origin !== 'tool'`) NEVER bypass manual approval.
- * - High-risk proposals (`riskFlag === true`) ALWAYS require human approval.
+ * - D202 (2.4.1): Hardcoded keyword/regex risk scanning (`riskFlag` / `'risk-flagged'`) is removed — unreliable text matching
+ *   never blocks authorized handoffs; destructive execution safety belongs to backend permission gates (`permission: ask` / sandbox)
+ *   and deterministic `require-approval` role gates (e.g. `* -> 发布员`).
  * - Authorization resolves exact `(fromBotId, toBotId)` enabled policy first, then wildcard `('*', toBotId)` policy,
  *   then group default mode (`groupDefaultMode === 'auto'` auto-approves with `GROUP_DEFAULT_AUTO_POLICY_ID`, else `'no-policy'`).
  *   An enabled matching `'require-approval'` rule always denies with `'require-approval'`.
@@ -396,7 +398,6 @@ export function evaluateGroupHandoffPolicy(
 ): GroupHandoffPolicyDecision {
   if (handoff.state !== 'pending') return { allowed: false, reason: 'not-pending' }
   if (handoff.origin !== 'tool') return { allowed: false, reason: 'not-tool' }
-  if (handoff.riskFlag === true) return { allowed: false, reason: 'risk-flagged' }
   if (pair.fromBotId === undefined || pair.toBotId === undefined) return { allowed: false, reason: 'no-policy' }
 
   const enabledPolicies = policies?.filter(p => p.enabled) ?? []

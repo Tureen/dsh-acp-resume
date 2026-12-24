@@ -558,18 +558,14 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       expect(pendingHop4[0]!.hopCount).toBe(3)
       pool.ignoreGroupHandoff(group.id, pendingHop4[0]!.handoffId)
 
-      // Mutation ⑥: High-risk context (`rm -rf`) → MUST ask (`riskFlag: true`)!
+      // Mutation ⑥ (D202): Keyword text (`rm -rf`) is NO LONGER blocked by brittle regex on an authorized pair!
       scenario = 'risk'
       setPolicies(2)
-      await pool.postToGroupRoom(group.id, '@BotA 触发高危交接')
-      await untilWakesSettled(pool, wakesBySession, { 'rem-2': 3 })
+      await pool.postToGroupRoom(group.id, '@BotA 触发含关键词交接')
+      await untilWakesSettled(pool, wakesBySession, { 'rem-2': 4 })
 
-      expect(wakesBySession.get('rem-2')).toBe(3) // B NOT woken!
-      const pendingRisk = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-      expect(pendingRisk).toHaveLength(1)
-      expect(pendingRisk[0]!.riskFlag).toBe(true)
-      expect(pendingRisk[0]!.autoReason).toBe('risk-flagged')
-      pool.ignoreGroupHandoff(group.id, pendingRisk[0]!.handoffId)
+      expect(wakesBySession.get('rem-2')).toBe(4) // B auto-woken without false-positive keyword block!
+      expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
 
       // Mutation ⑦ (updated D186/D187/D199): Head-to-tail 3-node cycle A→B→C→A allows up to 3 full rework rounds, then blocks 4th A→B as `loop-detected` even with unlimited hops (`maxAutoHops: 0`)!
       scenario = 'cycle'

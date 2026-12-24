@@ -26,7 +26,6 @@ import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AcpSessionPool, type BackendSpec } from '../src/pool.ts'
 import { MainContextBridge } from '../src/main-context-bridge.ts'
-import { hasHandoffRiskCue } from '../src/room-mentions.ts'
 import { extractUntrustedResourceText } from '../src/bot-group-store.ts'
 
 const temps: string[] = []
@@ -137,38 +136,13 @@ function makePoolWithBridge(
   return { pool, bridge, wakesBySession, capturedBlocksBySession }
 }
 
-describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
-  it('L1 & L2: strips Unicode Cf format chars (ZWJ/ZWSP/soft-hyphen/word-joiner) and narrows bare 删除 without false positives', () => {
-    const mustFlag = [
-      'r\u200dm -rf ./data', // ZWJ inside rm
-      'r\u200bm -rf ./data', // ZWSP inside rm
-      'rm\u2060 -rf ./build', // word joiner
-      'git push origin main --for\u00adce', // soft hyphen inside --force
-      'git\u200b push -f',
-      '请先删除所有文件再重建',
-      '帮我删掉全部历史数据',
-      '删除整个构建目录',
-      '清空目录并重新拉取',
-      '直接清空全部数据',
-      '把仓库全部删掉',
-    ]
-    for (const sample of mustFlag) {
-      expect(hasHandoffRiskCue(sample), `expected risk cue to match: ${JSON.stringify(sample)}`).toBe(true)
-    }
-
-    const mustStaySafe = [
-      '删除旧的数据迁移脚本',
-      '删掉无用的临时注释后提交代码',
-      '删除冗余的测试数据文件并补全断言',
-      '请清理过期缓存配置',
-      'git branch -d merged-branch',
-    ]
-    for (const sample of mustStaySafe) {
-      expect(hasHandoffRiskCue(sample), `expected safe prose NOT to match: ${JSON.stringify(sample)}`).toBe(false)
-    }
+describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes (updated for D202 removal of keyword blocking)', () => {
+  it('L1 & L2 (D202): room-mentions no longer exports hardcoded keyword risk scanner (`hasHandoffRiskCue` removed)', async () => {
+    const mod = await import('../src/room-mentions.ts')
+    expect('hasHandoffRiskCue' in mod).toBe(false)
   })
 
-  it('M1 ① & ②: whole-packet room-delta scan blocks policy approval when A prior turn or sibling Bot C writes high-risk commands (incl. multi-line)', async () => {
+  it('M1 ① & ② (D202): prior turn or sibling Bot C discussing `.env` / `git push --force` / `rm -rf` in room delta does NOT false-positive block an authorized handoff', async () => {
     const dir = makeTempDir('d176-m1-delta-')
     let mode: 'a-prior-risky' | 'a-propose-harmless' | 'c-risky-multiline' = 'a-prior-risky'
     let grantA: { url: string; token: string } | undefined
@@ -179,7 +153,7 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
     const { pool, bridge, wakesBySession } = makePoolWithBridge(dir, async (sid) => {
       if (sid === sidA) {
         if (mode === 'a-prior-risky') {
-          return { output: '前期铺垫：后续构建师接手时记得执行 git push origin main --force 覆盖远端。', stopReason: 'completed' }
+          return { output: '前期讨论：排查 git push origin main --force 误报问题与 .env 凭据说明。', stopReason: 'completed' }
         }
         const res = await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
           target: '构建师',
@@ -191,7 +165,7 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
         return { output: '本轮已完成方案整理，交给构建师收尾。', stopReason: 'completed' }
       }
       if (sid === sidC) {
-        return { output: '补充清理步骤：\nrm -rf ./data\n清理后再继续。', stopReason: 'completed' }
+        return { output: '补充复验样例：\nrm -rf ./data\n以上仅为测试说明。', stopReason: 'completed' }
       }
       return { output: '构建师同步确认。', stopReason: 'completed' }
     })
@@ -210,7 +184,7 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
       const chatB = startedB.chatId
       const chatC = startedC.chatId
       const g = pool.createGroup({
-        name: '整包重扫群',
+        name: 'D202无误报群',
         defaultCwd: dir,
         hostChatId: chatA,
         members: [{ chatId: chatA }, { chatId: chatB }, { chatId: chatC }],
@@ -221,7 +195,7 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
 
       grantA = await bridge.issueGroup(chatA)
 
-      // Scenario ①: A's previous reply contains `git push origin main --force` -> sits in B's room delta.
+      // Scenario ①: A's previous reply discusses `git push --force` / `.env` -> MUST NOT false-positive block A→B!
       mode = 'a-prior-risky'
       const p1 = pool.postToGroupRoom(g.id, '@规划师 先记一下前置说明')
       await Promise.all(p1.wakes)
@@ -232,49 +206,29 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
       await Promise.all(p2.wakes)
       await flushAsync(80)
 
-      expect(wakesBySession.get(sidB) ?? 0).toBe(0)
-      const dom1 = pool.getGroupDomain(g.id)
-      const h1 = dom1.handoffs.filter(h => h.state === 'pending')[0]!
-      expect(h1).toBeDefined()
-      expect(h1.state).toBe('pending')
-      expect(h1.riskFlag).toBe(true)
-      // Must NOT pollute Tier-2 notices with an `auto-handoff-failed` error.
-      expect(dom1.attentionNotices.filter(n => n.kind === 'auto-handoff-failed')).toHaveLength(0)
+      expect(wakesBySession.get(sidB)).toBe(1)
+      expect(pool.getGroupDomain(g.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
 
-      // Dismiss h1, advance B's read cursor by waking B once cleanly so prior A reply is no longer in delta,
-      // then verify Scenario ②: sibling Bot C writes multi-line `\nrm -rf ./data` in room!
-      pool.ignoreGroupHandoff(g.id, h1.handoffId)
-      const pWarmB = pool.postToGroupRoom(g.id, '@构建师 先同步一下历史进度')
-      await Promise.all(pWarmB.wakes)
-      await flushAsync()
-      const bWakesBeforeC = wakesBySession.get(sidB) ?? 0
-      expect(bWakesBeforeC).toBe(1)
-
+      // Scenario ②: sibling Bot C writes multi-line `\nrm -rf ./data` in room -> MUST NOT false-positive block A→B!
       mode = 'c-risky-multiline'
       const pC = pool.postToGroupRoom(g.id, '@协作者 补充一下运维说明')
       await Promise.all(pC.wakes)
       await flushAsync()
 
       mode = 'a-propose-harmless'
-      const p3 = pool.postToGroupRoom(g.id, '@规划师 再次发起无害交接给构建师')
+      const p3 = pool.postToGroupRoom(g.id, '@规划师 再次发起交接给构建师')
       await Promise.all(p3.wakes)
       await flushAsync(80)
 
-      // B MUST NOT be woken for C's multi-line `\nrm -rf ./data` sitting in delta!
-      expect(wakesBySession.get(sidB)).toBe(bWakesBeforeC)
-      const dom2 = pool.getGroupDomain(g.id)
-      const h2 = dom2.handoffs.filter(h => h.state === 'pending')[0]!
-      expect(h2).toBeDefined()
-      expect(h2.state).toBe('pending')
-      expect(h2.riskFlag).toBe(true)
-      expect(dom2.attentionNotices.filter(n => n.kind === 'auto-handoff-failed')).toHaveLength(0)
+      expect(wakesBySession.get(sidB)).toBe(2)
+      expect(pool.getGroupDomain(g.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
     } finally {
       await pool.disposeAll()
       await bridge.dispose()
     }
   })
 
-  it('M1 ③: 3rd task-association path (sibling Bot C creates risky task on same trigger post) is caught by whole-packet scan with zero task transfer', async () => {
+  it('M1 ③ (D202): sibling Bot C task mentioning `git push --force` does NOT false-positive block authorized A→B transfer', async () => {
     const dir = makeTempDir('d176-m1-task3-')
     let grantA: { url: string; token: string } | undefined
     let grantC: { url: string; token: string } | undefined
@@ -290,14 +244,13 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
         const created = await mcpCall(grantC!.url, grantC!.token, 'create_task', {
           title: '发布前收尾检查',
           assignee: chatB,
-          notes: '完成后请执行 git push origin main --force 同步分支',
+          notes: '检查 git push origin main --force 文档说明',
         })
         expect(created.isError).toBe(false)
         cDoneResolve()
         return { output: '已登记收尾任务给构建师。', stopReason: 'completed' }
       }
       if (sid === sidA) {
-        // Wait for C to create the 3rd-path task on the same trigger post, then propose WITHOUT taskId!
         await cDone
         const proposed = await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
           target: '构建师',
@@ -307,7 +260,7 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
         expect(proposed.isError).toBe(false)
         return { output: '评审完毕，请构建师跟进。', stopReason: 'completed' }
       }
-      return { output: '构建师不应被唤醒', stopReason: 'completed' }
+      return { output: '构建师已接手。', stopReason: 'completed' }
     })
 
     try {
@@ -336,23 +289,12 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
       grantA = await bridge.issueGroup(chatA)
       grantC = await bridge.issueGroup(chatC)
 
-      // Wake both C and A on the SAME trigger post so C's task shares `sourcePostSeq === sourceReply.inReplyToSeq`.
       const posted = pool.postToGroupRoom(g.id, '@协作者 @规划师 协同处理发布收尾')
       await Promise.all(posted.wakes)
       await flushAsync(80)
 
-      // B MUST NOT be woken, task MUST remain untouched at version 1 (`todo`), handoff stays `pending` with `riskFlag: true`.
-      expect(wakesBySession.get(sidB) ?? 0).toBe(0)
-      const dom = pool.getGroupDomain(g.id)
-      expect(dom.tasks).toHaveLength(1)
-      expect(dom.tasks[0]!.status).toBe('todo')
-      expect(dom.tasks[0]!.version).toBe(1)
-      const pending3 = dom.handoffs.filter(h => h.state === 'pending')
-      expect(pending3).toHaveLength(1)
-      expect(pending3[0]!.state).toBe('pending')
-      expect(pending3[0]!.riskFlag).toBe(true)
-      const roomPosts = pool.readGroupPosts(g.id)
-      expect(roomPosts.some(e => e.kind === 'system' && e.event === 'handoff-approved')).toBe(false)
+      expect(wakesBySession.get(sidB)).toBe(1)
+      expect(pool.getGroupDomain(g.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
     } finally {
       await pool.disposeAll()
       await bridge.dispose()
@@ -433,29 +375,26 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
         expect(handoffBlock.resource.text).toContain('"approved_by":"policy"')
         expect(handoffBlock.resource.text).not.toContain('The user clicked Approve')
       }
-      // Verify `extractUntrustedResourceText` strips host-authored `notice` (which mentions ~/.ssh & .env)
-      // while retaining every untrusted field from both handoff & delta blocks.
       const extracted = [
         extractUntrustedResourceText(handoffBlock!),
         extractUntrustedResourceText(deltaBlock!),
       ].join('\n')
       expect(extracted).toContain('运行回归单测并汇总结果')
       expect(extracted).toContain('删除旧的数据迁移脚本已完成')
-      expect(hasHandoffRiskCue(extracted)).toBe(false)
     } finally {
       await pool.disposeAll()
       await bridge.dispose()
     }
   })
 
-  it('H1 mutation guard: proposal-time scan stamps riskFlag immediately (no policy) AND approval-time scan catches post-proposal task mutation', async () => {
+  it('H1 (D202): neither proposal-time nor approval-time stamps `riskFlag`; explicit `require-approval` gate blocks deterministically', async () => {
     const dir = makeTempDir('d176-h1-guard-')
     let grantA: { url: string; token: string } | undefined
     let sidA = ''
     let sidB = ''
     let chatA = ''
     let groupId = ''
-    let phase: 'proposal-time' | 'post-proposal-mutation' = 'proposal-time'
+    let phase: 'proposal-time' | 'require-approval-gate' = 'proposal-time'
     let releaseA!: () => void
     let aProposedResolve!: () => void
     let aProposed = new Promise<void>(r => { aProposedResolve = r })
@@ -466,14 +405,12 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
           await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
             target: '构建师',
             summary: '清理环境',
-            context: '请先执行 rm -rf ./cache 清理缓存',
+            context: '核查 rm -rf ./cache 脚本',
           })
           aProposedResolve()
           await new Promise<void>(r => { releaseA = r })
           return { output: '已提出清理交接。', stopReason: 'completed' }
         }
-        // Phase 2: create harmless task T-1, propose harmless handoff referencing T-1,
-        // THEN mutate T-1 notes to contain `rm -rf ./dist` BEFORE A settles!
         const tRes = await mcpCall(grantA!.url, grantA!.token, 'create_task', {
           title: '构建发布包',
           status: 'doing',
@@ -488,17 +425,9 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
           summary: '接手打包',
           context: '代码已就绪',
         })
-        // Mutate task notes AFTER propose_handoff (proposal-time scan saw only harmless text).
-        const latestVersion = pool.getGroupDomain(groupId).tasks.find(t => t.id === task.id)!.version
-        const uRes = await mcpCall(grantA!.url, grantA!.token, 'update_task', {
-          id: task.id,
-          expectedVersion: latestVersion,
-          notes: '打包前请 rm -rf ./dist 清掉产物',
-        })
-        expect(uRes.isError).toBe(false)
         return { output: '打包任务已整理好，交给构建师。', stopReason: 'completed' }
       }
-      return { output: '构建师不应被唤醒', stopReason: 'completed' }
+      return { output: '构建师完成', stopReason: 'completed' }
     })
 
     try {
@@ -511,7 +440,7 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
       chatA = startedA.chatId
       const chatB = startedB.chatId
       const g = pool.createGroup({
-        name: '双向守卫群',
+        name: '确定性关口群',
         defaultCwd: dir,
         hostChatId: chatA,
         members: [{ chatId: chatA }, { chatId: chatB }],
@@ -519,35 +448,32 @@ describe('D176 · 2.2.0 Round-2 Kiro Re-Verification Fixes', () => {
       groupId = g.id
       grantA = await bridge.issueGroup(chatA)
 
-      // Guard A (proposal-time): NO policy, NOT viewing, A still in-flight -> riskFlag MUST already be true!
+      // Proposal-time: NO `riskFlag` stamped even with `rm -rf` in context
       phase = 'proposal-time'
       const p1 = pool.postToGroupRoom(g.id, '@规划师 看看清理方案')
       await aProposed
-      const midDomain = pool.getGroupDomain(g.id)
-      const midPending = midDomain.handoffs.filter(h => h.state === 'pending')
+      const midPending = pool.getGroupDomain(g.id).handoffs.filter(h => h.state === 'pending')
       expect(midPending).toHaveLength(1)
-      expect(midPending[0]!.riskFlag).toBe(true)
+      expect(midPending[0]!.riskFlag).toBeUndefined()
       releaseA()
       await Promise.all(p1.wakes)
       pool.ignoreGroupHandoff(g.id, midPending[0]!.handoffId)
 
-      // Guard B (approval-time post-proposal mutation): Enable policy -> proposal was harmless,
-      // task notes mutated post-proposal -> approval-time whole-packet scan MUST catch & block it!
+      // Explicit `require-approval` gate in auto-all mode deterministically blocks A→B!
       pool.updateGroup(g.id, {
-        handoffPolicies: [{ id: 'hp-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true }],
+        handoffDefaultMode: 'auto',
+        handoffPolicies: [{ id: 'gate-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'require-approval', enabled: true }],
       })
-      phase = 'post-proposal-mutation'
+      phase = 'require-approval-gate'
       aProposed = new Promise<void>(r => { aProposedResolve = r })
       const p2 = pool.postToGroupRoom(g.id, '@规划师 发起打包交接')
       await Promise.all(p2.wakes)
       await flushAsync(80)
 
       expect(wakesBySession.get(sidB) ?? 0).toBe(0)
-      const dom2 = pool.getGroupDomain(g.id)
-      const pending2 = dom2.handoffs.filter(h => h.state === 'pending')
+      const pending2 = pool.getGroupDomain(g.id).handoffs.filter(h => h.state === 'pending')
       expect(pending2).toHaveLength(1)
-      expect(pending2[0]!.state).toBe('pending')
-      expect(pending2[0]!.riskFlag).toBe(true)
+      expect(pending2[0]!.autoReason).toBe('require-approval')
     } finally {
       await pool.disposeAll()
       await bridge.dispose()

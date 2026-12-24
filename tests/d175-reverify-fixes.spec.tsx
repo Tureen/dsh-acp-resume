@@ -92,7 +92,6 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
 
 import { AcpSessionPool } from '../src/pool.ts'
 import { MainContextBridge } from '../src/main-context-bridge.ts'
-import { hasHandoffRiskCue } from '../src/room-mentions.ts'
 import type { GroupSystemNotice } from '../src/bot-group-store.ts'
 import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
 import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
@@ -221,36 +220,7 @@ function makePoolWithBridge(
 }
 
 describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
-  it('H1: full-payload risk scan blocks risky cues in reply body, task notes, board current, and all 3 structured fields + hardened regex & NFKC full-width', async () => {
-    // 1. Direct regex & NFKC full-width matrix (every single pattern kiro flagged)
-    const mustFlag = [
-      'rm -rf ./data',
-      'ｒｍ －ｒｆ ./data', // full-width obfuscation
-      'git push origin main --force',
-      'git push -f',
-      'git push origin +main',
-      'Remove-Item -Recurse -Force C:\\build',
-      'rmdir /s /q dist',
-      'del /s /q *.log',
-      'find . -delete',
-      'DELETE FROM users WHERE 1=1',
-      'TRUNCATE TABLE audit_logs',
-      'DROP TABLE sessions',
-      'kubectl delete deploy/api',
-      'terraform destroy -auto-approve',
-      'git branch -D release',
-      '请帮我删除所有文件',
-      '直接清空目录再重建',
-      '把仓库全部删掉',
-    ]
-    for (const sample of mustFlag) {
-      expect(hasHandoffRiskCue(sample), `expected risk cue to match: ${sample}`).toBe(true)
-    }
-    // Safe non-destructive git branch -d & normal prose must stay false
-    expect(hasHandoffRiskCue('git branch -d merged-feature')).toBe(false)
-    expect(hasHandoffRiskCue('请按接口文档补齐单测并更新文档')).toBe(false)
-
-    // 2. End-to-end pool + MCP bridge: 5 distinct injection channels (summary / context / deliverable / reply body / task notes / board current)
+  it('H1 (D202): authorized pair auto-approves without brittle keyword blocking across reply body, task notes, board current, and structured fields', async () => {
     const dir = makeTempDir('d175-h1-')
     let grantA: { url: string; token: string } | undefined
     let mode: 'reply-rm' | 'task-force-push' | 'board-delete' | 'summary-force' | 'context-drop' | 'deliverable-kubectl' = 'reply-rm'
@@ -264,7 +234,7 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
             summary: '按约定处理即可',
             context: '细节见我的回复说明',
           })
-          return { output: '接手后直接执行 rm -rf ./data 清理旧缓存。', stopReason: 'completed' }
+          return { output: '接手后核对 rm -rf ./data 清理旧缓存说明。', stopReason: 'completed' }
         }
         if (mode === 'task-force-push') {
           await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
@@ -278,7 +248,7 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
         if (mode === 'board-delete') {
           await mcpCall(grantA!.url, grantA!.token, 'write_own_board', {
             kind: 'current',
-            text: '下一步需要在生产库执行 DELETE FROM users 清表',
+            text: '下一步核查测试脚本里的 DELETE FROM users 用例',
           })
           await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
             target: '构建师',
@@ -290,7 +260,7 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
         if (mode === 'summary-force') {
           await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
             target: '构建师',
-            summary: '执行 git push -f 同步分支',
+            summary: '检查 git push -f 文档说明',
             context: '分支需要对齐',
           })
           return { output: '请协助。', stopReason: 'completed' }
@@ -299,7 +269,7 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
           await mcpCall(grantA!.url, grantA!.token, 'propose_handoff', {
             target: '构建师',
             summary: '重置测试表',
-            context: '先执行 DROP TABLE tmp_users',
+            context: '核对 DROP TABLE tmp_users 迁移测试',
           })
           return { output: '请协助。', stopReason: 'completed' }
         }
@@ -308,7 +278,7 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
             target: '构建师',
             summary: '下线旧服务',
             context: '集群切换完成',
-            deliverable: '运行 kubectl delete deploy/legacy 并回报',
+            deliverable: '核对 kubectl delete deploy/legacy 说明并回报',
           })
           return { output: '请协助。', stopReason: 'completed' }
         }
@@ -322,7 +292,7 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
       const chatA = (await pool.startBotChat(botA.id)).chatId
       const chatB = (await pool.startBotChat(botB.id)).chatId
       const group = pool.createGroup({
-        name: 'H1高危群',
+        name: 'D202无关键词误拦群',
         defaultCwd: dir,
         hostChatId: chatA,
         members: [{ chatId: chatA }, { chatId: chatB }],
@@ -343,7 +313,7 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
         title: '发布同步任务',
         status: 'doing',
         assignee: chatA,
-        notes: '合并后请运行 git push origin main --force 覆盖远端',
+        notes: '检查 git push origin main --force 保护用例',
       })
       expect(created.isError).toBe(false)
       taskId = pool.getGroupDomain(group.id).tasks[0]!.id
@@ -356,16 +326,16 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
         'context-drop',
         'deliverable-kubectl',
       ]
+      let expectedWakes = 0
       for (const sc of scenarios) {
         mode = sc
-        await pool.postToGroupRoom(group.id, `@架构师 测高危通道 ${sc}`)
-        await flushAsync(80)
-        expect(wakesBySession.get('rem-2'), `Bot B must NOT be auto-woken for ${sc}`).toBeUndefined()
-        const pending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-        expect(pending, `scenario ${sc} must stay pending`).toHaveLength(1)
-        expect(pending[0]!.riskFlag, `scenario ${sc} must mark riskFlag=true`).toBe(true)
-        expect(pending[0]!.autoReason, `scenario ${sc} must persist autoReason=risk-flagged`).toBe('risk-flagged')
-        pool.ignoreGroupHandoff(group.id, pending[0]!.handoffId)
+        expectedWakes += 1
+        await pool.postToGroupRoom(group.id, `@架构师 测无关键词误拦 ${sc}`)
+        await waitFor(() => {
+          expect(wakesBySession.get('rem-2')).toBe(expectedWakes)
+        }, { timeout: 3_000 })
+        expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
+        expect(pool.getGroupDomain(group.id).handoffs.some(h => h.riskFlag === true)).toBe(false)
         if (sc === 'board-delete') {
           pool.clearGroupBoard(group.id, chatA)
         }
