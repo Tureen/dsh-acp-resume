@@ -76,7 +76,6 @@ import {
   assertGroupRulesByteLimit,
   buildGroupAgreementsResource,
   buildPendingHandoffsUntrustedResource,
-  extractUntrustedResourceText,
   formatUserAskQuotePrefix,
   generateEntityId,
   generateFenceNonce,
@@ -161,7 +160,7 @@ import {
   resolveTaskHandoffTarget,
 } from './task-handoff-target.js'
 import { MainContextArgError } from './main-context-reader.js'
-import { extractReplyHandoffProposals, hasHandoffRiskCue } from './room-mentions.js'
+import { extractReplyHandoffProposals } from './room-mentions.js'
 import {
   formatListTasks,
   formatTaskConflict,
@@ -6437,36 +6436,34 @@ export class AcpSessionPool {
             // Already handled / no wake launched -> continue draining subsequent queued items!
             continue
           } catch (error: unknown) {
-            if (!(error instanceof GroupHandoffError && error.reason === 'risk-flagged')) {
-              const failNow = Date.now()
-              const autoReason = error instanceof GroupHandoffError && error.reason === 'backend-unavailable'
-                ? 'backend-unavailable' as const
-                : undefined
-              this.appendGroupHandoffSafe(next.groupId, {
-                kind: 'handoff',
-                at: failNow,
-                handoffId: next.fromHandoffId,
-                state: 'pending',
-                approvalMode: 'manual',
-                ...(autoReason === undefined ? {} : { autoReason }),
-              })
-              const reasonText = error instanceof Error
-                ? error.message.replace(/^acp-resume:\s*/i, '')
-                : '自动交接失败，已退回待你拍板'
-              const routeAuthor = next.handoffFromName !== undefined && next.handoffFromName !== ''
-                ? `${next.handoffFromName} → ${next.targetName}`
-                : next.targetName
-              this.recordAutoHandoffFailureNotice(next.groupId, {
-                id: `auto-fail:${next.fromHandoffId}:${failNow}`,
-                kind: 'auto-handoff-failed',
-                at: failNow,
-                chatId,
-                authorName: routeAuthor,
-                summary: reasonText,
-                handoffId: next.fromHandoffId,
-                ...(next.handoffPolicyId === undefined ? {} : { policyId: next.handoffPolicyId }),
-              })
-            }
+            const failNow = Date.now()
+            const autoReason = error instanceof GroupHandoffError && error.reason === 'backend-unavailable'
+              ? 'backend-unavailable' as const
+              : undefined
+            this.appendGroupHandoffSafe(next.groupId, {
+              kind: 'handoff',
+              at: failNow,
+              handoffId: next.fromHandoffId,
+              state: 'pending',
+              approvalMode: 'manual',
+              ...(autoReason === undefined ? {} : { autoReason }),
+            })
+            const reasonText = error instanceof Error
+              ? error.message.replace(/^acp-resume:\s*/i, '')
+              : '自动交接失败，已退回待你拍板'
+            const routeAuthor = next.handoffFromName !== undefined && next.handoffFromName !== ''
+              ? `${next.handoffFromName} → ${next.targetName}`
+              : next.targetName
+            this.recordAutoHandoffFailureNotice(next.groupId, {
+              id: `auto-fail:${next.fromHandoffId}:${failNow}`,
+              kind: 'auto-handoff-failed',
+              at: failNow,
+              chatId,
+              authorName: routeAuthor,
+              summary: reasonText,
+              handoffId: next.fromHandoffId,
+              ...(next.handoffPolicyId === undefined ? {} : { policyId: next.handoffPolicyId }),
+            })
             // D183 M1: Delivery failed without starting a turn -> immediately continue to the next queued item!
             continue
           }
@@ -7609,18 +7606,6 @@ export class AcpSessionPool {
     }
 
     const chainCtx = this.computeTurnHandoffChainContext(groupId, callerChatId, cleanTaskId)
-    const linkedTaskForRisk = cleanTaskId === undefined
-      ? undefined
-      : this.groupTasks.snapshot(groupId).active.find(t => t.id === cleanTaskId)
-    const riskFlag = hasHandoffRiskCue([
-      cleanSummary,
-      cleanContext,
-      cleanDeliverable ?? '',
-      linkedTaskForRisk?.title ?? '',
-      linkedTaskForRisk?.notes ?? '',
-      linkedTaskForRisk?.blockedReason ?? '',
-      linkedTaskForRisk?.outcome ?? '',
-    ].join('\n'))
     const handoffId = generateHandoffId()
     this.appendGroupHandoffSafe(groupId, {
       kind: 'handoff',
@@ -7639,7 +7624,6 @@ export class AcpSessionPool {
       origin: 'tool',
       approvalMode: 'manual',
       hopCount: chainCtx.hopCount,
-      ...(riskFlag ? { riskFlag: true as const } : {}),
     })
     this.recordTurnProposedHandoff(callerChatId, {
       handoffId,
@@ -7662,7 +7646,6 @@ export class AcpSessionPool {
         origin: 'tool' as const,
         approvalMode: 'manual' as const,
         hopCount: chainCtx.hopCount,
-        ...(riskFlag ? { riskFlag: true as const } : {}),
         state: 'pending' as const,
         createdAt: now,
         updatedAt: now,
@@ -8377,33 +8360,6 @@ export class AcpSessionPool {
         ...(boardPreviews === undefined || boardPreviews.length === 0 ? {} : { boardPreviews }),
       })
 
-      // D176 M1: Single-source-of-truth whole-packet risk scan BEFORE any task transfer / log write / wake.
-      const preflightHandoffResource = isPolicyApproved ? buildHandoffResourceFor(linkedTask) : undefined
-      if (isPolicyApproved && preflightHandoffResource !== undefined) {
-        const fullPacketText = [
-          extractUntrustedResourceText(preflightHandoffResource),
-          deltaResource === undefined ? '' : extractUntrustedResourceText(deltaResource),
-          sourceReply?.output ?? '',
-          sourceReply?.finalText ?? '',
-        ].join('\n')
-        if (matchedHandoff?.riskFlag === true || hasHandoffRiskCue(fullPacketText)) {
-          if (matchedHandoff?.riskFlag !== true || matchedHandoff?.autoReason !== 'risk-flagged') {
-            this.appendGroupHandoffSafe(groupId, {
-              kind: 'handoff',
-              at: now,
-              handoffId: activeHandoffId,
-              state: 'pending',
-              riskFlag: true,
-              autoReason: 'risk-flagged',
-            })
-          }
-          throw new GroupHandoffError(
-            'risk-flagged',
-            'policy handoff blocked by full-packet risk scan',
-            targetPeer.name,
-          )
-        }
-      }
       if (targetIsBusy) {
         throw new GroupHandoffError('target-busy', `member ${targetPeer.name} is busy`, targetPeer.name)
       }
@@ -8509,12 +8465,10 @@ export class AcpSessionPool {
             ? `→ 已交接「${clipLabel(attachedTask.title, 24)}」给 ${targetPeer.name}`
             : (intentText !== '' ? `→ 已交接给 ${targetPeer.name}：${clipLabel(intentText, 48)}` : `→ 已交接给 ${targetPeer.name}`)
 
-      // 5. Finalize nonce-fenced handoff packet (reusing preflight when unchanged; refreshing task version/assignee on transfer)
+      // 5. Finalize nonce-fenced handoff packet (refreshing task version/assignee on transfer)
       //    and build host-trusted prompt header (zero untrusted prose in header!).
       const taskPulse = this.groupTasks.summarizePulse(groupId, effectiveTargetChatId)
-      const handoffResource = mode === 'transfer'
-        ? buildHandoffResourceFor(attachedTask)
-        : (preflightHandoffResource ?? buildHandoffResourceFor(attachedTask))
+      const handoffResource = buildHandoffResourceFor(attachedTask)
       const trustedChainNames = chainInfo.chatIds.length > 0
         ? chainInfo.chatIds.map(id => this.trustedNameForMember(id))
         : chainInfo.names
@@ -10033,11 +9987,6 @@ export class AcpSessionPool {
       })
       return true
     } catch (error: unknown) {
-      // D176 M1: Full-packet risk scan inside `approveGroupHandoff` blocks silently (card stays in "待你拍板"
-      // with `riskFlag: true`, NOT an `auto-handoff-failed` error notice).
-      if (error instanceof GroupHandoffError && error.reason === 'risk-flagged') {
-        return false
-      }
       // 2.3.2: Target busy is a timing condition, NOT a trust failure — approve by policy and enqueue onto
       // target's D168 deferred queue so delivery & task transfer run automatically when target's current turn settles!
       if (error instanceof GroupHandoffError && error.reason === 'target-busy') {

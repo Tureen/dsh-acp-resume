@@ -2556,6 +2556,13 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
     2. **持久化落盘 `autoReason` 与右栏「为什么问你」**：交接事件新增 `autoReason`（`risk-flagged` / `loop-detected` / `max-hops` / `no-policy` / `require-approval` / `not-tool`）与 `autoMaxHops`；右栏「待你拍板」每张待批交接卡明确展示「为什么问你：…」，其中 `no-policy` 行内附一键「以后自动」按钮直接写入该对子规则。策略唤醒提示词同步为 `Policy approval (auto)`。
     3. **目标忙碌自动交接接入 D168 显式队列（不再退回待拍板）**：`evaluateAndMaybeAutoApproveSingle` 遇 `target-busy` 时，不再退回 `pending` 也不写 `auto-handoff-failed`，改为直接标记 `approved`（`by: 'policy'`）并挂入目标成员的 D168 待发队列（`reason: 'handoff-target-busy'`、`fromHandoffId`），流内留一行痕迹「已按策略交接给 `<目标>`，等 `<目标>` 本轮结束后送达」；队列条可见且仅提供「取消」（隐藏「编辑」、不写草稿 localStorage 备份）；**任务归属延后至目标本轮正常结算后的实际送达瞬间才转移**（先过整包高危重扫）；排队期间取消则交接记 `state: 'cancelled'`（`reason: 'user-cancelled'`）且零任务移交；真正的失败（成员离组、后端不可用、异步唤醒异常）仍退回 `pending` + `auto-handoff-failed`。
 
+### D202 · 移除交接自动审批中的硬编码关键词拦截，回归确定性关口与执行层权限边界（2026-12-24，2.4.1，废止 D116 / D174 / D175 H1 / D176 M1 关键词扫描条款）
+- **背景**：用户指出交接自动审批里的「高危词拦截」本质是硬编码正则关键词匹配（`hasHandoffRiskCue`），既容易在研发群日常讨论（`.env`、凭据、复验报告提及 `rm -rf` / `git push --force`）中因整包增量扫描造成误拦，又无法真正防住语义改写或脚本绕过——做不到可靠就不该做假安全，用户明确拍板「改，立马改」。
+- **决策**：
+  1. **删除硬编码关键词扫描逻辑**：移除 `src/room-mentions.ts` 中的 `HANDOFF_RISK_CUE_RE`、`HANDOFF_RISK_CUE_CASE_SENSITIVE_RE` 与 `hasHandoffRiskCue`，`extractReplyHandoffProposals` 与 `proposeGroupHandoffTool` 不再为新交接打 `riskFlag`；`evaluateGroupHandoffPolicy` 不再因 `riskFlag` 拦截；`approveGroupHandoff` 移除放行前的整包正则扫描及 `risk-flagged` 阻断路径。
+  2. **历史日志只读兼容**：保留 `GroupHandoffEvent` / `ProjectedGroupHandoff` 中 `riskFlag?: true` 与 `autoReason: 'risk-flagged'` 的类型与只读反序列化，确保升级前已落盘的 `groups/<id>.jsonl` 零迁移、零解析错误；新产生的交接永不写入 `riskFlag` 或 `'risk-flagged'`。
+  3. **确定性边界不变**：自动审批仍严格受以下确定性规则约束——① 群默认模式与显式 `require-approval` 关口例外（含 `fromBotId: '*'` 按角色锁关口）；② 仅结构化 `propose_handoff` 工具调用可自动放行（正文 `@` 仍需人工）；③ 同有向边连续 3 轮防环熔断（第 4 次重复触发 `loop-detected`）；④ 已完成/已删任务守卫与用户主动设定的有限跳数上限；⑤ 实际危险命令与文件操作由各后端 / DSH 执行层权限（`permission: ask` / 沙箱）把关。
+
 ### D199 · 群组交接审批新增「默认全放行（黑名单例外）」、不限跳数与宽松防环熔断（2026-12-23，2.4.0，修订 D186）
 - **背景**：用户高频使用多 Bot 协作群后指出两处摩擦：① 仅白名单模式需逐对配置免批，新增成员或漏配对子即中断；② 1–6 跳硬上限与严格 1 轮防环在真实多角色长流水线及多轮返工（如 `设计→复验→发布→退回设计`）中频繁把用户叫醒当「人肉下一步」。用户明确拍板选择：**默认全放行（黑名单例外）+ 不限跳数 + 宽松防环熔断 + 保留高危词拦截**。
 - **决策**：

@@ -244,7 +244,7 @@ describe('D199 · Default Auto-All Mode, Unlimited Hops, Wildcard Gates & Relaxe
         return { output: '建议 @Bot2 来看看这个问题', stopReason: 'completed' }
       }
       // mode === 'risk'
-      if (grant !== undefined) {
+      if (grant !== undefined && sid === 'rem-1') {
         expect((await mcpCall(grant.url, grant.token, 'propose_handoff', {
           target: 'Bot2',
           summary: '清理环境',
@@ -305,16 +305,13 @@ describe('D199 · Default Auto-All Mode, Unlimited Hops, Wildcard Gates & Relaxe
       expect(wakesBySession.get(sids[1]!)).toBe(1) // Bot2 NOT woken again
       pool.ignoreGroupHandoff(group.id, pool.getGroupDomain(group.id).handoffs.find(h => h.state === 'pending')!.handoffId)
 
-      // Safety invariant B: High-risk (`rm -rf`) MUST still stop for human approval even in auto-all mode!
+      // D202: Keyword text (`rm -rf`) is NO LONGER blocked by brittle regex in auto-all mode!
       mode = 'risk'
-      await Promise.all(pool.postToGroupRoom(group.id, '@Bot1 测高危拦截').wakes)
+      await Promise.all(pool.postToGroupRoom(group.id, '@Bot1 测无关键词误拦').wakes)
       await waitFor(() => {
-        const pending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-        expect(pending).toHaveLength(1)
-        expect(pending[0]!.riskFlag).toBe(true)
-        expect(pending[0]!.autoReason).toBe('risk-flagged')
+        expect(wakesBySession.get(sids[1]!)).toBe(2)
       }, { timeout: 3_000 })
-      expect(wakesBySession.get(sids[1]!)).toBe(1) // Bot2 STILL not woken
+      expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
     } finally {
       await pool.disposeAll()
       await bridge.dispose()
@@ -986,13 +983,13 @@ describe('D199 · Default Auto-All Mode, Unlimited Hops, Wildcard Gates & Relaxe
       }, { timeout: 3_000 })
       run2.pool.ignoreGroupHandoff('grp-legacy-empty', run2.pool.getGroupDomain('grp-legacy-empty').handoffs.find(h => h.state === 'pending')!.handoffId)
 
-      // - High-risk (`rm -rf`) still stops with `risk-flagged`
-      nextBySid.set(emptyChats[0]!.remoteSessionId, { target: 'B2', context: '请立刻执行 rm -rf ./dist' })
-      await Promise.all(run2.pool.postToGroupRoom('grp-legacy-empty', '@B1 测高危词').wakes)
+      // - D202: Keyword text (`rm -rf`) does NOT false-positive block an authorized pair (runs 3 rounds until deterministic loop fuse)
+      nextBySid.set(emptyChats[0]!.remoteSessionId, { target: 'B2', context: '核查 rm -rf ./dist 清理说明' })
+      await Promise.all(run2.pool.postToGroupRoom('grp-legacy-empty', '@B1 测无关键词误拦').wakes)
       await waitFor(() => {
         const p = run2.pool.getGroupDomain('grp-legacy-empty').handoffs.find(h => h.state === 'pending')
-        expect(p?.autoReason).toBe('risk-flagged')
-      }, { timeout: 3_000 })
+        expect(p?.autoReason).toBe('loop-detected')
+      }, { timeout: 5_000 })
       run2.pool.ignoreGroupHandoff('grp-legacy-empty', run2.pool.getGroupDomain('grp-legacy-empty').handoffs.find(h => h.state === 'pending')!.handoffId)
 
       // - Prose `@B2` fallback still stays manual (`origin !== 'tool'`)
