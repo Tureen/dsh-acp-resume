@@ -211,7 +211,10 @@ export interface PanelGroupMember {
   readonly joinSkipReason?: 'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'
 }
 
-/** Group-scoped ordered-pair handoff approval policy (D132 / D174). */
+/** Group-level default handoff approval mode (D199, 2.4.0). */
+export type PanelGroupHandoffDefaultMode = 'manual' | 'auto'
+
+/** Group-scoped ordered-pair handoff approval policy (D132 / D174 / D199). */
 export interface PanelGroupHandoffPolicy {
   readonly id: string
   readonly fromBotId: string
@@ -229,6 +232,7 @@ export interface PanelGroupRecord {
   readonly defaultCwd?: string
   readonly hostChatId?: string
   readonly revision?: number
+  readonly handoffDefaultMode?: PanelGroupHandoffDefaultMode
   readonly maxAutoHops?: number
   readonly handoffPolicies?: readonly PanelGroupHandoffPolicy[]
   readonly groupRules?: string

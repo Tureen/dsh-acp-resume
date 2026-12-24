@@ -73,6 +73,7 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
     || a.decisionCount !== b.decisionCount
     || a.attentionCount !== b.attentionCount
     || a.latestReplySeq !== b.latestReplySeq
+    || a.handoffDefaultMode !== b.handoffDefaultMode
     || a.maxAutoHops !== b.maxAutoHops
     || a.groupRules !== b.groupRules
     || a.groupRulesUpdatedAt !== b.groupRulesUpdatedAt

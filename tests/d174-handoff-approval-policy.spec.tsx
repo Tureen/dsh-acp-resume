@@ -571,26 +571,32 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       expect(pendingRisk[0]!.autoReason).toBe('risk-flagged')
       pool.ignoreGroupHandoff(group.id, pendingRisk[0]!.handoffId)
 
-      // Mutation ⑦ (updated D186/D187): Head-to-tail 3-node cycle A→B→C→A blocks C→A as `loop-detected` even when C→A is configured & hopCount=2 < maxAutoHops(4)!
+      // Mutation ⑦ (updated D186/D187/D199): Head-to-tail 3-node cycle A→B→C→A allows up to 3 full rework rounds, then blocks 4th A→B as `loop-detected` even with unlimited hops (`maxAutoHops: 0`)!
       scenario = 'cycle'
       pool.updateGroup(group.id, {
-        maxAutoHops: 4,
+        maxAutoHops: 0,
         handoffPolicies: [
-          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 4, enabled: true },
-          { id: 'p-bc', fromBotId: botB.id, toBotId: botC.id, mode: 'auto-when-viewing', maxAutoHops: 4, enabled: true },
-          { id: 'p-ca', fromBotId: botC.id, toBotId: botA.id, mode: 'auto-when-viewing', maxAutoHops: 4, enabled: true },
+          { id: 'p-ab', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', enabled: true },
+          { id: 'p-bc', fromBotId: botB.id, toBotId: botC.id, mode: 'auto-when-viewing', enabled: true },
+          { id: 'p-ca', fromBotId: botC.id, toBotId: botA.id, mode: 'auto-when-viewing', enabled: true },
         ],
       })
       const aWakesBeforeCycle = wakesBySession.get('rem-1') ?? 0
+      const bWakesBeforeCycle = wakesBySession.get('rem-2') ?? 0
+      const cWakesBeforeCycle = wakesBySession.get('rem-3') ?? 0
       await pool.postToGroupRoom(group.id, '@BotA 触发环路测试')
-      await untilWakesSettled(pool, wakesBySession, { 'rem-2': 4 })
+      await until(
+        () => pool.getGroupDomain(group.id).handoffs.some(h => h.state === 'pending' && h.autoReason === 'loop-detected'),
+        '4th A→B cycle fuse trip',
+      )
+      await flushAsync(40)
 
-      expect(wakesBySession.get('rem-2')).toBe(4) // B woken
-      expect(wakesBySession.get('rem-3')).toBe(3) // C woken
-      expect(wakesBySession.get('rem-1')).toBe(aWakesBeforeCycle + 1) // A NOT woken a second time!
+      expect(wakesBySession.get('rem-1')).toBe(aWakesBeforeCycle + 4) // initial + 3 C→A bounces
+      expect(wakesBySession.get('rem-2')).toBe(bWakesBeforeCycle + 3) // 4th A→B blocked!
+      expect(wakesBySession.get('rem-3')).toBe(cWakesBeforeCycle + 3)
       const pendingCycle = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
       expect(pendingCycle).toHaveLength(1)
-      expect(pendingCycle[0]!.targetChatId).toBe(chatA)
+      expect(pendingCycle[0]!.targetChatId).toBe(chatB)
       expect(pendingCycle[0]!.autoReason).toBe('loop-detected')
     } finally {
       await pool.disposeAll()
@@ -848,9 +854,12 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
         t={t}
       />,
     )
+    const unlimitedToggle = modalView.container.querySelector<HTMLInputElement>('[data-group-policy-unlimited]')!
+    expect(unlimitedToggle.checked).toBe(true)
+    fireEvent.click(unlimitedToggle)
     const hopsSlider = modalView.container.querySelector<HTMLInputElement>('[data-group-policy-max-hops]')!
     expect(hopsSlider.min).toBe('1')
-    expect(hopsSlider.max).toBe('6')
+    expect(hopsSlider.max).toBe('20')
     fireEvent.change(hopsSlider, { target: { value: '4' } })
     const addBtn = modalView.container.querySelector<HTMLButtonElement>('[data-group-policy-add]')!
     fireEvent.click(addBtn)

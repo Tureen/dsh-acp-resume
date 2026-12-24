@@ -1548,11 +1548,14 @@ export class AcpResumePanelService extends TypertRemoteService {
     if (patch.hostChatId !== undefined && typeof patch.hostChatId !== 'string') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: group main bot (hostChatId) must be a string', {})
     }
+    if (patch.handoffDefaultMode !== undefined && patch.handoffDefaultMode !== 'manual' && patch.handoffDefaultMode !== 'auto') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: handoffDefaultMode must be manual or auto', {})
+    }
     if (patch.handoffPolicies !== undefined && !Array.isArray(patch.handoffPolicies)) {
       throw new RemoteError('gateway/bad-request', 'acp-resume: handoffPolicies must be an array', {})
     }
     if (patch.maxAutoHops !== undefined && typeof patch.maxAutoHops !== 'number') {
-      throw new RemoteError('gateway/bad-request', 'acp-resume: maxAutoHops must be an integer between 1 and 6', {})
+      throw new RemoteError('gateway/bad-request', 'acp-resume: maxAutoHops must be 0 (unlimited) or an integer between 1 and 20', {})
     }
     if (patch.groupRules !== undefined && patch.groupRules !== null && typeof patch.groupRules !== 'string') {
       throw new RemoteError('gateway/bad-request', 'acp-resume: groupRules must be a string or null', {})

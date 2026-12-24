@@ -230,12 +230,22 @@ export interface GroupMember {
   readonly joinSkipReason?: GroupJoinSkipReason
 }
 
-/** Reserved per-pair approval policy mode for Bot-to-Bot handoffs (D132; 2.1.3 reserves schema, 2.2/2.3 wires policy UI & executor). */
+/** Reserved per-pair approval policy mode for Bot-to-Bot handoffs (D132; 2.1.3 reserves schema, 2.2/2.3/2.4 wires policy UI & executor). */
 export type GroupHandoffPolicyMode = 'require-approval' | 'auto-when-viewing' | 'auto'
 
-/** Reserved group-scoped directional handoff approval policy (`fromBotId -> toBotId`, D132). */
+/** Group-level default handoff approval mode (D199, 2.4.0): `'manual'` = whitelist (default manual, configure auto pairs); `'auto'` = blacklist (default auto-approve all structured handoffs, configure `require-approval` exceptions). */
+export type GroupHandoffDefaultMode = 'manual' | 'auto'
+
+/** Wildcard `fromBotId` matching any group member as proposer (e.g., `* -> 发布员` require-approval gate, D199). */
+export const GROUP_HANDOFF_POLICY_ANY_BOT = '*'
+
+/** Synthetic policyId recorded when a handoff is approved via the group's default `'auto'` mode (D199). */
+export const GROUP_DEFAULT_AUTO_POLICY_ID = 'group-default-auto'
+
+/** Reserved group-scoped directional handoff approval policy (`fromBotId -> toBotId`, D132 / D199). */
 export interface GroupHandoffPolicy {
   readonly id: string
+  /** Source Bot ID or `'*'` (`GROUP_HANDOFF_POLICY_ANY_BOT`) for wildcard target rules. */
   readonly fromBotId: string
   readonly toBotId: string
   readonly mode: GroupHandoffPolicyMode
@@ -246,10 +256,15 @@ export interface GroupHandoffPolicy {
   readonly createdAt?: number
 }
 
-/** Group-level consecutive auto-handoff hop bounds and default (D186, 2.3.3). */
+/** Group-level consecutive auto-handoff hop bounds and defaults (D186 / D199 / D200 M1, 2.4.0; `0` = unlimited). */
+export const GROUP_MAX_AUTO_HOPS_UNLIMITED = 0
 export const GROUP_MAX_AUTO_HOPS_MIN = 1
-export const GROUP_MAX_AUTO_HOPS_MAX = 6
-export const GROUP_MAX_AUTO_HOPS_DEFAULT = 3
+export const GROUP_MAX_AUTO_HOPS_MAX = 20
+export const GROUP_MAX_AUTO_HOPS_DEFAULT = GROUP_MAX_AUTO_HOPS_UNLIMITED
+/** Schema version marker on `GroupRecord.maxAutoHopsVersion` distinguishing 2.4.0+ explicit caps from pre-2.4.0 legacy caps (D200 M1). */
+export const GROUP_MAX_AUTO_HOPS_SCHEMA_VERSION = 2
+/** Relaxed cycle fuse (D199): allow up to 3 consecutive auto traversals of the same directed edge since the last human checkpoint; the 4th repeat stops with `loop-detected`. */
+export const GROUP_LOOP_EDGE_MAX_AUTO_REPEATS = 3
 
 /** Maximum UTF-8 byte size for human-authored read-only group agreements (`GroupRecord.groupRules`, D189). */
 export const GROUP_RULES_MAX_BYTES = 2 * 1024
@@ -263,8 +278,16 @@ export interface GroupRecord {
   readonly hostChatId?: string
   /** Monotonic optimistic-lock revision bumped on membership or host changes (D100 Round-3, D6 optional). */
   readonly revision?: number
-  /** Group-level consecutive automatic handoff hop budget shared across all pairs in a chain (1–6, default 3, D186, D6 additive). */
+  /** Group-level default handoff approval mode (`'manual'` whitelist default vs `'auto'` blacklist auto-all, D199, D6 additive). */
+  readonly handoffDefaultMode?: GroupHandoffDefaultMode
+  /** Group-level consecutive automatic handoff hop budget (`0` = unlimited, or `1–20`; defaults to `0` unlimited in both `'manual'` and `'auto'` modes, D186 / D199 / D200 M1, D6 additive). */
   readonly maxAutoHops?: number
+  /**
+   * Schema version marker for `maxAutoHops` (D200 M1, 2.4.0, D6 additive).
+   * Pre-2.4.0 groups omit this field so legacy finite caps (e.g. `2` or `6`) are migrated on load to unlimited (`0`).
+   * Groups explicitly updated in 2.4.0+ carry `maxAutoHopsVersion: 2` so user-chosen finite caps (e.g. `5`) persist across restarts.
+   */
+  readonly maxAutoHopsVersion?: 2
   /** Reserved per-pair handoff approval policies (D132, D6 optional; defaults to empty `[]`, owner-editable only). */
   readonly handoffPolicies?: readonly GroupHandoffPolicy[]
   /** Human-authored group agreements / pinned decisions (<= 2 KiB UTF-8, strictly read-only to Bots, D189, D6 additive). */
@@ -344,20 +367,18 @@ export type GroupHandoffPolicyDecision =
   | { readonly allowed: false; readonly reason: GroupHandoffPolicyDenyReason; readonly policyId?: string; readonly maxAutoHops?: number }
 
 /**
- * Pure policy gate evaluating whether a pending structured handoff qualifies for automatic approval (D132 / D174 / 2.3.2 / D186):
+ * Pure policy gate evaluating whether a pending structured handoff qualifies for automatic approval (D132 / D174 / 2.3.2 / D186 / D199):
  * - Prose `@Peer` fallbacks (`origin !== 'tool'`) NEVER bypass manual approval.
  * - High-risk proposals (`riskFlag === true`) ALWAYS require human approval.
- * - Cycle detection (`visitedChatIds` containing `targetChatId`) blocks new head-to-tail cycles (such as `A → B → C → A`)
- *   while allowing one controlled direct 2-Bot round-trip (`A → B → A → B`, i.e., `fwd + rev < 3` with `rev >= 1`) when
- *   BOTH `fromBotId → toBotId` and `toBotId → fromBotId` have explicitly enabled auto policies (bidirectional pairs may
- *   nest their own 1-round-trip within the shared group consecutive hop cap). If only the reverse direction is enabled
- *   (`revCount >= 1 && fwd + rev < 3`) and no `require-approval` rule blocks `from → to`, returns `'no-policy'` so the
- *   UI can offer one-click「以后自动」instead of a dead-end loop message. 2nd bounce-back (`fwd + rev >= 3`) and all
- *   head-to-tail cycles ALWAYS stop with `'loop-detected'`.
- * - Any enabled matching rule whose `mode !== 'require-approval'` (`auto-when-viewing` kept for 2.2.x storage compatibility,
- *   or `auto`) auto-approves unconditionally regardless of viewport presence or composer draft, subject to the group-level
- *   consecutive auto-hop budget (`groupMaxAutoHops ?? 3`, clamped `1..6`; legacy per-pair `pol.maxAutoHops` is ignored).
- * - Empty `policies` always denies with `'no-policy'` (manual-only default).
+ * - Authorization resolves exact `(fromBotId, toBotId)` enabled policy first, then wildcard `('*', toBotId)` policy,
+ *   then group default mode (`groupDefaultMode === 'auto'` auto-approves with `GROUP_DEFAULT_AUTO_POLICY_ID`, else `'no-policy'`).
+ *   An enabled matching `'require-approval'` rule always denies with `'require-approval'`.
+ * - Relaxed cycle fuse (D199): once authorized, allows up to `GROUP_LOOP_EDGE_MAX_AUTO_REPEATS` (3) consecutive auto
+ *   traversals of the same directed edge (`fromChatId -> targetChatId`) since the last human checkpoint (supporting up to
+ *   3 full round-trips for both 2-Bot pairs and multi-node pipelines); the 4th consecutive repeat stops with `'loop-detected'`.
+ *   (When `autoEdgeCounts` is omitted by legacy unit callers, falls back to `visitedChatIds.has(targetChatId)`.)
+ * - Consecutive hop budget (D199 / D200 M1): `groupMaxAutoHops === 0` (or omitted, the default in both `'manual'` and `'auto'`
+ *   modes) disables the consecutive hop cap completely; explicit finite values (`1..20`) stop at `hops >= maxHops`.
  */
 export function evaluateGroupHandoffPolicy(
   handoff: Pick<ProjectedGroupHandoff, 'origin' | 'state' | 'hopCount' | 'riskFlag'> & { readonly targetChatId?: string },
@@ -369,69 +390,63 @@ export function evaluateGroupHandoffPolicy(
     readonly targetChatId?: string
     readonly visitedChatIds?: ReadonlySet<string> | readonly string[]
     readonly autoEdgeCounts?: ReadonlyMap<string, number>
+    readonly groupDefaultMode?: GroupHandoffDefaultMode
     readonly groupMaxAutoHops?: number
   },
 ): GroupHandoffPolicyDecision {
   if (handoff.state !== 'pending') return { allowed: false, reason: 'not-pending' }
   if (handoff.origin !== 'tool') return { allowed: false, reason: 'not-tool' }
   if (handoff.riskFlag === true) return { allowed: false, reason: 'risk-flagged' }
+  if (pair.fromBotId === undefined || pair.toBotId === undefined) return { allowed: false, reason: 'no-policy' }
+
+  const enabledPolicies = policies?.filter(p => p.enabled) ?? []
+  const exactPolicy = enabledPolicies.find(p => p.fromBotId === pair.fromBotId && p.toBotId === pair.toBotId)
+  const wildcardPolicy = exactPolicy === undefined
+    ? enabledPolicies.find(p => p.fromBotId === GROUP_HANDOFF_POLICY_ANY_BOT && p.toBotId === pair.toBotId)
+    : undefined
+  const matchedPolicy = exactPolicy ?? wildcardPolicy
+
+  let policyId: string
+  if (matchedPolicy !== undefined) {
+    if (matchedPolicy.mode === 'require-approval') {
+      return { allowed: false, reason: 'require-approval', policyId: matchedPolicy.id }
+    }
+    policyId = matchedPolicy.id
+  } else if (pair.groupDefaultMode === 'auto') {
+    policyId = GROUP_DEFAULT_AUTO_POLICY_ID
+  } else {
+    return { allowed: false, reason: 'no-policy' }
+  }
+
   const targetChatId = pair.targetChatId ?? handoff.targetChatId
-  if (targetChatId !== undefined && pair.visitedChatIds !== undefined) {
-    const visited = pair.visitedChatIds instanceof Set ? pair.visitedChatIds : new Set(pair.visitedChatIds)
-    if (visited.has(targetChatId)) {
-      const forwardPol = pair.fromBotId !== undefined && pair.toBotId !== undefined
-        ? policies?.find(p => p.enabled && p.fromBotId === pair.fromBotId && p.toBotId === pair.toBotId)
-        : undefined
-      const hasForwardAuto = forwardPol !== undefined && forwardPol.mode !== 'require-approval'
-      const hasReverseAuto = pair.fromBotId !== undefined
-        && pair.toBotId !== undefined
-        && policies !== undefined
-        && policies.some(p => p.enabled && p.mode !== 'require-approval' && p.fromBotId === pair.toBotId && p.toBotId === pair.fromBotId)
-      const fwdCount = pair.fromChatId !== undefined && pair.autoEdgeCounts !== undefined
-        ? (pair.autoEdgeCounts.get(`${pair.fromChatId}->${targetChatId}`) ?? 0)
-        : 0
-      const revCount = pair.fromChatId !== undefined && pair.autoEdgeCounts !== undefined
-        ? (pair.autoEdgeCounts.get(`${targetChatId}->${pair.fromChatId}`) ?? 0)
-        : 0
-      // Direct 2-Bot round-trip eligibility: target handed directly to caller (`revCount >= 1`, excludes
-      // head-to-tail cycles like A→B→C→A where A→C never occurred) and pair traversals stay < 3 (`A→B→A→B`).
-      const withinRoundTripBudget = pair.fromChatId !== undefined && pair.autoEdgeCounts !== undefined && revCount >= 1 && fwdCount + revCount < 3
-      if (hasForwardAuto && hasReverseAuto && withinRoundTripBudget) {
-        // Allowed to continue to hop-cap evaluation below.
-      } else if (!hasForwardAuto && hasReverseAuto && withinRoundTripBudget) {
-        // D187 L2: Only the forward rule is missing for a valid controlled round-trip — report `require-approval`
-        // or `no-policy` so the UI offers inline「以后自动」instead of a dead-end loop warning.
-        if (forwardPol !== undefined && forwardPol.mode === 'require-approval') {
-          return { allowed: false, reason: 'require-approval', policyId: forwardPol.id }
-        }
-        return { allowed: false, reason: 'no-policy' }
-      } else {
-        return { allowed: false, reason: 'loop-detected' }
+  if (targetChatId !== undefined) {
+    if (pair.fromChatId !== undefined && pair.autoEdgeCounts !== undefined) {
+      const fwdCount = pair.autoEdgeCounts.get(`${pair.fromChatId}->${targetChatId}`) ?? 0
+      if (fwdCount >= GROUP_LOOP_EDGE_MAX_AUTO_REPEATS) {
+        return { allowed: false, reason: 'loop-detected', policyId }
+      }
+    } else if (pair.visitedChatIds !== undefined) {
+      const visited = pair.visitedChatIds instanceof Set ? pair.visitedChatIds : new Set(pair.visitedChatIds)
+      if (visited.has(targetChatId)) {
+        return { allowed: false, reason: 'loop-detected', policyId }
       }
     }
   }
-  if (policies === undefined || policies.length === 0) return { allowed: false, reason: 'no-policy' }
-  if (pair.fromBotId === undefined || pair.toBotId === undefined) return { allowed: false, reason: 'no-policy' }
-  const hops = handoff.hopCount ?? 0
-  let denied: GroupHandoffPolicyDecision | undefined
-  for (const pol of policies) {
-    if (!pol.enabled) continue
-    if (pol.fromBotId !== pair.fromBotId || pol.toBotId !== pair.toBotId) continue
-    if (pol.mode === 'require-approval') return { allowed: false, reason: 'require-approval', policyId: pol.id }
-    // D186 + D187 M1: Always use group-level `groupMaxAutoHops ?? 3`; ignore legacy per-pair `pol.maxAutoHops`.
-    const rawCap = pair.groupMaxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT
-    const maxHops = Math.min(GROUP_MAX_AUTO_HOPS_MAX, Math.max(GROUP_MAX_AUTO_HOPS_MIN, rawCap))
-    if (hops >= maxHops) {
-      denied ??= { allowed: false, reason: 'max-hops', policyId: pol.id, maxAutoHops: maxHops }
-      continue
-    }
-    return { allowed: true, policyId: pol.id, maxAutoHops: maxHops }
+
+  const rawCap = pair.groupMaxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT
+  if (rawCap === GROUP_MAX_AUTO_HOPS_UNLIMITED) {
+    return { allowed: true, policyId, maxAutoHops: GROUP_MAX_AUTO_HOPS_UNLIMITED }
   }
-  return denied ?? { allowed: false, reason: 'no-policy' }
+  const hops = handoff.hopCount ?? 0
+  const maxHops = Math.min(GROUP_MAX_AUTO_HOPS_MAX, Math.max(GROUP_MAX_AUTO_HOPS_MIN, Math.floor(rawCap)))
+  if (hops >= maxHops) {
+    return { allowed: false, reason: 'max-hops', policyId, maxAutoHops: maxHops }
+  }
+  return { allowed: true, policyId, maxAutoHops: maxHops }
 }
 
 /**
- * Pure boolean convenience wrapper around {@link evaluateGroupHandoffPolicy} (D132 / D174 / 2.3.2 / D186).
+ * Pure boolean convenience wrapper around {@link evaluateGroupHandoffPolicy} (D132 / D174 / 2.3.2 / D186 / D199).
  */
 export function canAutoApproveHandoff(
   handoff: Pick<ProjectedGroupHandoff, 'origin' | 'state' | 'hopCount' | 'riskFlag'> & { readonly targetChatId?: string },
@@ -443,6 +458,7 @@ export function canAutoApproveHandoff(
     readonly targetChatId?: string
     readonly visitedChatIds?: ReadonlySet<string> | readonly string[]
     readonly autoEdgeCounts?: ReadonlyMap<string, number>
+    readonly groupDefaultMode?: GroupHandoffDefaultMode
     readonly groupMaxAutoHops?: number
   },
 ): boolean {
@@ -3670,7 +3686,7 @@ function sanitizeHandoffMeta(meta: GroupHandoffMeta): GroupHandoffMeta {
     by,
     ...(by === 'policy' && meta.policyId !== undefined && meta.policyId !== '' ? { policyId: clipChars(meta.policyId, 80) } : {}),
     ...(meta.hops !== undefined && Number.isSafeInteger(meta.hops) && meta.hops >= 1 ? { hops: meta.hops } : {}),
-    ...(by === 'policy' && meta.maxAutoHops !== undefined && Number.isSafeInteger(meta.maxAutoHops) && meta.maxAutoHops >= 1 ? { maxAutoHops: meta.maxAutoHops } : {}),
+    ...(by === 'policy' && meta.maxAutoHops !== undefined && Number.isSafeInteger(meta.maxAutoHops) && meta.maxAutoHops >= 0 ? { maxAutoHops: meta.maxAutoHops } : {}),
   }
 }
 
@@ -3690,7 +3706,7 @@ function parseHandoffMeta(raw: unknown): GroupHandoffMeta | undefined {
   const fromName = typeof obj['fromName'] === 'string' && obj['fromName'] !== '' ? obj['fromName'] : undefined
   const policyId = typeof obj['policyId'] === 'string' && obj['policyId'] !== '' ? obj['policyId'] : undefined
   const hops = typeof obj['hops'] === 'number' && Number.isSafeInteger(obj['hops']) && obj['hops'] >= 1 ? obj['hops'] : undefined
-  const maxAutoHops = typeof obj['maxAutoHops'] === 'number' && Number.isSafeInteger(obj['maxAutoHops']) && obj['maxAutoHops'] >= 1 ? obj['maxAutoHops'] : undefined
+  const maxAutoHops = typeof obj['maxAutoHops'] === 'number' && Number.isSafeInteger(obj['maxAutoHops']) && obj['maxAutoHops'] >= 0 ? obj['maxAutoHops'] : undefined
   return {
     ...(handoffId === undefined ? {} : { handoffId }),
     ...(sourceReplySeq === undefined ? {} : { sourceReplySeq }),
