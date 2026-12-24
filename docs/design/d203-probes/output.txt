@@ -1,0 +1,44 @@
+# 新探针 R0–R5 @ fec8a1f
+R0 {"all":["A→C:superseded(require-approval)[author-completed]","B→A:approved[policy-approved]"],"runs":{"A":2,"B":1}}
+R0b {"all":["A→C:superseded(require-approval)[author-completed]","B→A:approved[policy-approved]"],"runs":{"A":2,"B":1}}
+R1 {"auto":["A→B:approved[policy-approved]","A→B:approved[policy-approved]","A→B:approved[policy-approved]","A→B:approved[policy-approved]","A→B:approved[policy-approved]"],"manualPair":["A→B:approved[policy-approved]","A→B:approved[policy-approved]","A→B:approved[policy-approved]","A→B:approved[policy-approved]","A→B:approved[policy-approved]"]}
+R2 {"whileBusy":["A→B:approved[policy-approved]"],"after":["A→B:approved[policy-approved]"],"bRuns":2}
+R3 {"gates":["A→B:pending(require-approval)","A→C:pending(require-approval)","B→C:pending"],"loop":{"autos":6,"asks":["A→B:ASK(loop-detected)"]},"cap2":["A→B:auto","B→C:auto","C→D:ASK(max-hops)"]}
+R4 {"before":["A→B:pending(risk-flagged)!risk"],"card":"为什么问你：含敏感操作","afterProposerTurn":["A→B:pending(risk-flagged)!risk"],"approve":"ok","afterApprove":["A→B:approved(risk-flagged)[user-approved]!risk"]}
+R5 {"edges":["A→B:approved[policy-approved]"],"bPrompts":1,"hasUntrustedNotice":true,"neverSensitive":true,"noticeLine":""}
+
+# D201 探针(Q1–Q17/S1–S6)原样重跑
+Q1 {"mode":null,"cap":null,"edges":["设计→复验:auto","复验→发布:auto","发布→设计:auto","设计→复验:auto","复验→发布:auto","发布→设计:auto"]}
+Q2 {"pipeline":["A→B:auto","B→C:auto","C→D:auto","D→E:auto","E→F:auto","F→G:auto","G→H:auto"],"pingpong":{"autos":6,"asks":["A→B:ASK(loop-detected)"],"seq":"A→B:auto B→A:auto A→B:auto B→A:auto A→B:auto B→A:auto A→B:ASK(loop-detected)"},"pingpongCard":{"card":"为什么问你：B → A → B 成环","path":["B","A","B"]},"ring":{"autos":9,"asks":["A→B:ASK(loop-detected)"]}}
+Q3 {"edges":["A→C:auto","B→A:ASK(require-approval)","B→C:ASK(require-approval)","D→B:auto","D→C:ASK(require-approval)"],"cardForBtoC":null}
+Q4 {"r":{"stored":["*→C:auto-when-viewing"],"edges":["A→C:auto","B→C:auto"]},"err":null}
+Q5 {"edges":["A→B:auto","C→B:ASK(null)"],"origins":["A:tool:false","C:text-fallback:false"]}
+Q6 {"edges":{"autos":7,"asks":[]},"lastBadges":["",""]}
+Q7 {"hops 0":"OK cap=0 mode=-","hops 1":"OK cap=1 mode=-","hops 20":"OK cap=20 mode=-","hops 21":"ERR axAutoHops must be 0 (unlimited) or an integer between 1 ","hops -1":"ERR axAutoHops must be 0 (unlimited) or an integer between 1 ","hops 2.5":"ERR axAutoHops must be 0 (unlimited) or an integer between 1 ","hops 7":"OK cap=7 mode=-","hops \"0\"":"ERR axAutoHops must be 0 (unlimited) or an integer between 1 ","mode x":"ERR andoffDefaultMode must be manual or auto","mode auto":"OK cap=7 mode=auto","to *":"ERR andoff policy fromBotId and toBotId must be valid bot IDs","* to *":"ERR andoff policy fromBotId and toBotId must be valid bot IDs","* to nonmember":"ERR andoff policy Bots must both be current members of the gr","** to B":"ERR andoff policy fromBotId and toBotId must be valid bot IDs","* to B ok":"OK cap=7 mode=auto"}
+Q8 {"after":{"mode":"auto","cap":0,"pols":["*→C:require-approval"]},"forged":{"mode AUTO":"mode=- cap=0","cap 21":"mode=auto cap=-","cap -1":"mode=auto cap=-","cap 0":"mode=auto cap=0"}}
+Q9 {"r1":["A→B:auto","B→C:auto"],"notices":[{"lead":"B → C 已自动交接B→C#112:59设为需审批","lock":true,"disable":false},{"lead":"A → B 已自动交接A→B#112:59设为需审批","lock":true,"disable":false}],"lockPayload":["A→C:auto-when-viewing","B→C:require-approval"],"afterLock":["A→B:auto","A→C:auto"],"afterDisable":["A→C:auto"]}
+Q10 {"first":{"autos":6,"asks":["A→B:ASK(loop-detected)"]},"pending":"A→B","afterAllow":{"autos":6,"asks":["B→A:ASK(loop-detected)"]}}
+Q11 {"cap6":{"before":{"unlimited":false,"slider":"6"},"afterSwitch":{"unlimited":false,"slider":"6","hint":"默认全群结构化交接自动放行（默认不限跳数、同边最多连续 3 轮往返、不做关键词误","fromOptions":[["任意成员","A","B","C"]]},"rows":["A → B自动放行删除","B → C自动放行删除","任意成员 → C需人工审批删除"],"payload":{"mode":"auto","maxAutoHops":6,"pols":["bot:auto-when-viewing:6","bot:auto-when-viewing:6","*:require-approval:-"]}},"unset":{"before":{"unlimited":true,"slider":null},"afterSwitch":{"unlimited":true,"slider":null,"hint":"默认全群结构化交接自动放行（默认不限跳数、同边最多连续 3 轮往返、不做关键词误","fromOptions":[["任意成员","A","B","C"]]},"rows":["A → B自动放行删除","B → C自动放行删除","任意成员 → C需人工审批删除"],"payload":{"mode":"auto","maxAutoHops":0,"pols":["bot:auto-when-viewing:0","bot:auto-when-viewing:0","*:require-approval:-"]}}}
+Q12 {"turns":101,"autos":75,"asks":[]}
+Q13 {"auto-unlimited":["已按策略自动交接：A → B（第 1 跳）","已按策略自动交接：B → C（第 2 跳）"],"manual-cap5":["已按策略自动交接：A → B（第 1/5 跳）","已按策略自动交接：B → C（第 2/5 跳）"]}
+Q14 {"cards":[]}
+Q15 {"r1":["A→C:auto","A→B:auto","B→C:auto"],"rows":["B → C :设为需审批","A → B :设为需审批","A → C :关闭免批"],"afterDisableRule":["A→C:auto"],"afterLockBtoC":["B→C:ASK(require-approval)"]}
+Q16 {"whileBusy":{"edges":["A→B:auto"],"queued":1,"bRuns":1},"after":{"edges":["A→B:auto"],"bRuns":2,"approvals":["A→B:policy1"]}}
+Q17 {"turns":16,"autos":15,"asks":["R0→R1:ASK(loop-detected)"]}
+S1 {"firstLoad":["absent:-/v-","cap1:0/v2","cap2:0/v2","cap6:0/v2","cap0:0/v-","v2cap5:5/v2","v2cap6:6/v2","vStr:0/v2","cap21:-/v-","v3cap4:0/v2"],"onDisk1":["absent:-/v-","cap1:0/v2","cap2:0/v2","cap6:0/v2","cap0:0/v-","v2cap5:5/v2","v2cap6:6/v2","vStr:0/v2","cap21:-/v-","v3cap4:0/v2"],"wroteOnFirstLoad":true,"wroteOnSecondLoad":false,"secondSame":true}
+S2 {"cap":null,"autos":9,"asks":["设计→复验:ASK(loop-detected)"],"firstFive":["设计→复验:auto","复验→发布:auto","发布→设计:auto","设计→复验:auto","复验→发布:auto"]}
+S3 {"capAfterLoad":"0/v2","autos":7,"asks":[]}
+S4 {"steps":{"set5":"5/v2","rename":"5/v2","policies":"5/v2","modeAuto":"5/v2","modeManual":"5/v2","pinRule":"5/v2","host":"5/v2","removeMember":"5/v2","addMember":"5/v2","policiesAgain":"5/v2","run5":"{\"autos\":5,\"asks\":[\"F→G:ASK(max-hops)\"]}"},"afterRestart":["G2:5/v2"]}
+S5 {"inMemory":["LingCLI 专题:0/v2","Toolhub专题:-/v-","dsh 插件开发:-/v-","日常工作:-/v-","灵基:-/v-","专利编写:-/v-","云 Workspace 专题:-/v-"],"onDiskBefore":["云 Workspace 专题:-/v-","专利编写:-/v-","灵基:-/v-","日常工作:-/v-","dsh 插件开发:-/v-","Toolhub专题:-/v-","LingCLI 专题:6/v-"],"onDiskAfter":["云 Workspace 专题:-/v-","专利编写:-/v-","灵基:-/v-","日常工作:-/v-","dsh 插件开发:-/v-","Toolhub专题:-/v-","LingCLI 专题:0/v2"],"sameExceptHopFields":true,"changedTopKeys":["groups"],"sessions":[486,486],"bots":[29,29]}
+S6 {"absent":{"open0":{"unlimited":true,"slider":null},"afterAuto":{"unlimited":true,"slider":null},"afterManual":{"unlimited":true,"slider":null},"afterUncheck":{"unlimited":false,"slider":"3"},"saved":{"maxAutoHops":3,"mode":"-"}},"zero":{"open0":{"unlimited":true,"slider":null},"afterAuto":{"unlimited":true,"slider":null},"afterManual":{"unlimited":true,"slider":null},"afterUncheck":{"unlimited":false,"slider":"3"},"saved":{"maxAutoHops":3,"mode":"-"}},"five":{"open0":{"unlimited":false,"slider":"5"},"afterAuto":{"unlimited":false,"slider":"5"},"afterManual":{"unlimited":false,"slider":"5"},"afterUncheck":{"unlimited":false,"slider":"5"},"saved":{"maxAutoHops":"-","mode":"-"}}}
+与 D201 对比：18 组一致;Q5 高危交接由 ASK(risk-flagged) 变 auto;Q14 由两张卡变空(B→A 自动放行唤醒 A,A 完成后其无任务的 A→C 待批按 D116 author-completed 收起，R0b 无高危词对照同样如此);Q11 只差提示文案;Q9 时钟;S5 上轮输出行格式
+
+# mutations vs d202/d199/d186/d185/d182/d174/d175/d183/d176/d116; FULL = 存活者跑全量
+k01 k02 k03 k06 k07 k08 KILLED;k04 k05 k09 SURVIVED(全量也存活);k04/k09 探针 R4 有差：旧卡片少了「含敏感路径」标签，但「为什么问你：含敏感操作」仍在
+
+# 全量(不含探针):首跑 1785 中 1 例失败(d139 ④ toggle 为空),单跑 3 次、全量再跑 2 次均 187/1785 全绿，判为偶发
+ Test Files  187 passed (187)
+      Tests  1785 passed (1785)
+build / tsdown / typecheck:client / check:client-style / check:compatibility 均 exit 0;run.ts 0 行差异
+npm pack dsh-acp-resume-2.4.1.tgz shasum 93d5c34a…:lib 中无 hasHandoffRiskCue / HANDOFF_RISK_CUE / full-packet risk scan;client.js 含新文案「不做关键词误拦」;version 2.4.1
+用户桌面 profile 只读 grep permission 行：插件顶层(默认 kiro)allow、agy allow、agy-release allow、codex allow、lingee-cli ask

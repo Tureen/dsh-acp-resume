@@ -1,0 +1,45 @@
+import os, subprocess, sys
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-233/'
+B='src/bot-group-store.ts'; P='src/pool.ts'; RM='src/room-mentions.ts'; SD='src/client/SharedDomainPanel.tsx'
+M={
+ 'k01-eval-legacy-risk-blocks': (B, "  if (handoff.origin !== 'tool') return { allowed: false, reason: 'not-tool' }\n", "  if (handoff.origin !== 'tool') return { allowed: false, reason: 'not-tool' }\n  if (handoff.riskFlag === true) return { allowed: false, reason: 'risk-flagged' }\n"),
+ 'k02-tool-always-flagged': (P, "      origin: 'tool',\n      approvalMode: 'manual',\n      hopCount: chainCtx.hopCount,\n    })", "      origin: 'tool',\n      approvalMode: 'manual',\n      hopCount: chainCtx.hopCount,\n      riskFlag: true,\n    })"),
+ 'k03-prose-always-flagged': (RM, "          intent: cleanHandoffIntent(sentence, matched.candidate.name, maxIntentChars),\n", "          intent: cleanHandoffIntent(sentence, matched.candidate.name, maxIntentChars),\n          riskFlag: true as const,\n"),
+ 'k04-parse-drop-legacy-flag': (B, "      ...(raw['riskFlag'] === true ? { riskFlag: true as const } : {}),\n", ""),
+ 'k05-project-drop-legacy-flag': (B, "      if (entry.riskFlag === true) prev.riskFlag = true\n", ""),
+ 'k06-ui-hide-legacy-badge': (SD, "                      {h.riskFlag === true ? (", "                      {false ? ("),
+ 'k07-queue-fail-no-rollback': (P, "            this.appendGroupHandoffSafe(next.groupId, {\n              kind: 'handoff',\n              at: failNow,\n              handoffId: next.fromHandoffId,\n              state: 'pending',\n              approvalMode: 'manual',\n              ...(autoReason === undefined ? {} : { autoReason }),\n            })\n", ""),
+ 'k08-packet-no-task': (P, "      const handoffResource = buildHandoffResourceFor(attachedTask)", "      const handoffResource = buildHandoffResourceFor(undefined)"),
+ 'k09-append-drop-flag': (B, "            ...(draft.riskFlag === true ? { riskFlag: true as const } : {}),\n", ""),
+}
+TESTS=['tests/d202-remove-keyword-risk-blocking.spec.tsx','tests/d199-auto-all-and-unlimited-hops.spec.tsx','tests/d186-group-hops-and-roundtrip.spec.tsx','tests/d185-handoff-checkpoint-reset.spec.tsx','tests/d182-unconditional-auto-handoff.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx','tests/d175-reverify-fixes.spec.tsx','tests/d183-reverify-fixes.spec.tsx','tests/d176-reverify-fixes.spec.ts','tests/d116-handoff-redo.spec.tsx']
+mode=os.environ.get('MODE','suite')
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if mode=='probe':
+            try: os.remove('/tmp/d203/new-m.txt')
+            except FileNotFoundError: pass
+            pf=R+'tests/rv203-new.spec.tsx'
+            subprocess.run(['sed','-i','','s#/tmp/d203/new.txt#/tmp/d203/new-m.txt#',pf])
+            subprocess.run(['./node_modules/.bin/vitest','run','tests/rv203-new.spec.tsx'],cwd=R,env=env,capture_output=True,text=True,timeout=600)
+            subprocess.run(['sed','-i','','s#/tmp/d203/new-m.txt#/tmp/d203/new.txt#',pf])
+            import re
+            norm=lambda s: re.sub(r'(ho|chat|grp|bot|rem)-[0-9a-f-]+|\d{13}','X',s)
+            base={l.split(' ')[0]:norm(l) for l in open('/tmp/d203/new.txt') if re.match(r'^R\d',l)}
+            got={l.split(' ')[0]:norm(l) for l in open('/tmp/d203/new-m.txt')} if os.path.exists('/tmp/d203/new-m.txt') else {}
+            print(name,'PROBE-DIFF',[k for k in base if base[k]!=got.get(k)], flush=True); continue
+        if mode=='full':
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv203-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(('FULL ' if mode=='full' else '')+name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)
+print('suites', TESTS)
