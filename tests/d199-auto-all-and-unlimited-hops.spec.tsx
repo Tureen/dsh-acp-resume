@@ -28,7 +28,7 @@
  *
  * @module dsh-acp-resume/tests/d199-auto-all-and-unlimited-hops.spec
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ReactNode } from 'react'
@@ -593,12 +593,12 @@ describe('D199 · Default Auto-All Mode, Unlimited Hops, Wildcard Gates & Relaxe
       />,
     )
 
-    // Initially manual mode with finite slider (1..20, value 3)
+    // D200 M1: Initially manual mode with unset maxAutoHops defaults to unlimited checked!
     const unlimitedCheckbox = view.container.querySelector<HTMLInputElement>('[data-group-policy-unlimited]')!
-    expect(unlimitedCheckbox.checked).toBe(false)
-    expect(view.container.querySelector<HTMLInputElement>('[data-group-policy-max-hops]')?.max).toBe('20')
+    expect(unlimitedCheckbox.checked).toBe(true)
+    expect(view.container.querySelector('[data-group-policy-max-hops]')).toBeNull()
 
-    // Switch to `auto` mode → defaults to unlimited checked, `from` select offers `*` (`任意成员`), add button adds `require-approval`
+    // Switch to `auto` mode → keeps `[data-group-policy-unlimited]` checked, `from` select offers `*` (`任意成员`), add button adds `require-approval`
     fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-group-policy-default-mode="auto"]')!)
     expect(view.container.querySelector<HTMLInputElement>('[data-group-policy-unlimited]')!.checked).toBe(true)
     expect(view.container.querySelector('[data-group-policy-max-hops]')).toBeNull()
@@ -793,5 +793,326 @@ describe('D199 · Default Auto-All Mode, Unlimited Hops, Wildcard Gates & Relaxe
       await pool.disposeAll()
       await bridge.dispose()
     }
+  })
+
+  it('⑦ D200 M1 · Legacy pre-2.4.0 groups (unset, 2, 6) ALL upgrade to unlimited across restarts while post-2.4.0 explicit cap (5) persists and safety invariants hold', async () => {
+    const dir = makeTempDir('d200-m1-legacy-')
+    const registryPath = join(dir, 'registry.json')
+    const now = Date.now()
+
+    // Craft a realistic pre-2.4.0 registry.json (ZERO `maxAutoHopsVersion` fields on any group):
+    // - grp-empty: mirrors "dsh 插件开发" (3 pairs A→B, B→C, C→A, unset group maxAutoHops, per-pair maxAutoHops: 2)
+    // - grp-cap2:  legacy group with saved group-level `maxAutoHops: 2`
+    // - grp-cap6:  mirrors "LingCLI 专题" with saved group-level `maxAutoHops: 6` (8-Bot pipeline)
+    const botNames = ['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8'] as const
+    const bots = botNames.map((name, i) => ({
+      id: `bot-u${i + 1}`,
+      name,
+      purpose: `${name} 角色`,
+      defaultCwd: dir,
+      createdAt: now - 10_000,
+      updatedAt: now - 10_000,
+    }))
+    const mkSession = (prefix: string, botIdx: number) => ({
+      chatId: `chat-${prefix}-${botIdx + 1}`,
+      remoteSessionId: `rem-${prefix}-${botIdx + 1}`,
+      cwd: dir,
+      label: botNames[botIdx]!,
+      direct: true,
+      botId: bots[botIdx]!.id,
+      command: 'fake-cli',
+      args: ['acp'],
+      lastActive: now - 5_000,
+    })
+    const emptyChats = [0, 1, 2, 3].map(i => mkSession('empty', i))
+    const cap2Chats = [0, 1, 2, 3, 4].map(i => mkSession('cap2', i))
+    const cap6Chats = [0, 1, 2, 3, 4, 5, 6, 7].map(i => mkSession('cap6', i))
+    const explicitChats = [0, 1, 2, 3, 4, 5, 6].map(i => mkSession('exp5', i))
+
+    writeFileSync(registryPath, JSON.stringify({
+      version: 1,
+      sessions: [...emptyChats, ...cap2Chats, ...cap6Chats, ...explicitChats],
+      bots,
+      groups: [
+        {
+          id: 'grp-legacy-empty',
+          name: '存量空跳数群',
+          defaultCwd: dir,
+          hostChatId: emptyChats[0]!.chatId,
+          revision: 1,
+          // Pre-2.4.0: no `handoffDefaultMode`, no `maxAutoHops`, no `maxAutoHopsVersion`
+          handoffPolicies: [
+            { id: 'p-e1', fromBotId: bots[0]!.id, toBotId: bots[1]!.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
+            { id: 'p-e2', fromBotId: bots[1]!.id, toBotId: bots[2]!.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
+            { id: 'p-e3', fromBotId: bots[2]!.id, toBotId: bots[0]!.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
+          ],
+          members: emptyChats.map(s => ({ chatId: s.chatId })),
+          createdAt: now - 10_000,
+          updatedAt: now - 10_000,
+        },
+        {
+          id: 'grp-legacy-2',
+          name: '存量2跳群',
+          defaultCwd: dir,
+          hostChatId: cap2Chats[0]!.chatId,
+          revision: 1,
+          maxAutoHops: 2,
+          handoffPolicies: [0, 1, 2, 3].map(i => ({
+            id: `p-c2-${i}`,
+            fromBotId: bots[i]!.id,
+            toBotId: bots[i + 1]!.id,
+            mode: 'auto-when-viewing',
+            enabled: true,
+          })),
+          members: cap2Chats.map(s => ({ chatId: s.chatId })),
+          createdAt: now - 10_000,
+          updatedAt: now - 10_000,
+        },
+        {
+          id: 'grp-legacy-6',
+          name: '存量6跳群',
+          defaultCwd: dir,
+          hostChatId: cap6Chats[0]!.chatId,
+          revision: 1,
+          maxAutoHops: 6,
+          handoffPolicies: [0, 1, 2, 3, 4, 5, 6].map(i => ({
+            id: `p-c6-${i}`,
+            fromBotId: bots[i]!.id,
+            toBotId: bots[i + 1]!.id,
+            mode: 'auto-when-viewing',
+            enabled: true,
+          })),
+          members: cap6Chats.map(s => ({ chatId: s.chatId })),
+          createdAt: now - 10_000,
+          updatedAt: now - 10_000,
+        },
+        {
+          id: 'grp-explicit-5',
+          name: '新设5跳群',
+          defaultCwd: dir,
+          hostChatId: explicitChats[0]!.chatId,
+          revision: 1,
+          handoffPolicies: [0, 1, 2, 3, 4, 5].map(i => ({
+            id: `p-x5-${i}`,
+            fromBotId: bots[i]!.id,
+            toBotId: bots[i + 1]!.id,
+            mode: 'auto-when-viewing',
+            enabled: true,
+          })),
+          members: explicitChats.map(s => ({ chatId: s.chatId })),
+          createdAt: now - 10_000,
+          updatedAt: now - 10_000,
+        },
+      ],
+    }, null, 2), 'utf8')
+
+    // Boot #1: Loads pre-2.4.0 registry, migrates legacy 2 & 6 -> 0 (unlimited) with `maxAutoHopsVersion: 2`,
+    // and user explicitly configures `grp-explicit-5` to `maxAutoHops: 5` in 2.4.0!
+    const grantsBySid = new Map<string, { url: string; token: string }>()
+    const nextBySid = new Map<string, { target: string; context?: string; proseOnly?: true }>()
+    const bootPool = () => makePoolWithBridge(dir, async (sid) => {
+      const grant = grantsBySid.get(sid)
+      const plan = nextBySid.get(sid)
+      if (plan?.proseOnly === true) {
+        return { output: `正文提议 @${plan.target} 来处理`, stopReason: 'completed' }
+      }
+      if (grant !== undefined && plan !== undefined) {
+        expect((await mcpCall(grant.url, grant.token, 'propose_handoff', {
+          target: plan.target,
+          summary: `${sid} -> ${plan.target}`,
+          context: plan.context ?? '正常交接',
+        })).isError).toBe(false)
+      }
+      return { output: `${sid} 完成`, stopReason: 'completed' }
+    })
+
+    const run1 = bootPool()
+    try {
+      const gEmpty1 = run1.pool.listGroups().find(g => g.id === 'grp-legacy-empty')!
+      const gCap21 = run1.pool.listGroups().find(g => g.id === 'grp-legacy-2')!
+      const gCap61 = run1.pool.listGroups().find(g => g.id === 'grp-legacy-6')!
+      expect(gEmpty1.maxAutoHops).toBeUndefined()
+      expect(gCap21.maxAutoHops).toBe(0)
+      expect(gCap21.maxAutoHopsVersion).toBe(2)
+      expect(gCap61.maxAutoHops).toBe(0)
+      expect(gCap61.maxAutoHopsVersion).toBe(2)
+
+      // Migration persisted atomically to disk!
+      const rawAfterBoot1 = JSON.parse(readFileSync(registryPath, 'utf8')) as { groups: Array<Record<string, unknown>> }
+      expect(rawAfterBoot1.groups.find(g => g['id'] === 'grp-legacy-6')).toMatchObject({ maxAutoHops: 0, maxAutoHopsVersion: 2 })
+
+      // User explicitly sets 5 hops in 2.4.0 on `grp-explicit-5`!
+      const updatedExp5 = run1.pool.updateGroup('grp-explicit-5', { maxAutoHops: 5 })
+      expect(updatedExp5.maxAutoHops).toBe(5)
+      expect(updatedExp5.maxAutoHopsVersion).toBe(2)
+    } finally {
+      await run1.pool.disposeAll()
+      await run1.bridge.dispose()
+    }
+
+    // Boot #2 (Restart!): Verify ALL FOUR groups behave identically after reload from disk!
+    const run2 = bootPool()
+    try {
+      expect(run2.pool.listGroups().find(g => g.id === 'grp-legacy-empty')?.maxAutoHops).toBeUndefined()
+      expect(run2.pool.listGroups().find(g => g.id === 'grp-legacy-2')?.maxAutoHops).toBe(0)
+      expect(run2.pool.listGroups().find(g => g.id === 'grp-legacy-6')?.maxAutoHops).toBe(0)
+      expect(run2.pool.listGroups().find(g => g.id === 'grp-explicit-5')).toMatchObject({ maxAutoHops: 5, maxAutoHopsVersion: 2 })
+
+      // 1) grp-legacy-empty (3 pairs A→B→C→A, mirrors "dsh 插件开发"):
+      //    4th hop MUST NOT stop on `max-hops`! Completes 3 full rounds (9 hops), stopping only on 4th `B1→B2` (`loop-detected`)!
+      grantsBySid.clear()
+      nextBySid.clear()
+      for (const s of emptyChats) grantsBySid.set(s.remoteSessionId, await run2.bridge.issueGroup(s.chatId))
+      nextBySid.set(emptyChats[0]!.remoteSessionId, { target: 'B2' })
+      nextBySid.set(emptyChats[1]!.remoteSessionId, { target: 'B3' })
+      nextBySid.set(emptyChats[2]!.remoteSessionId, { target: 'B1' })
+      await Promise.all(run2.pool.postToGroupRoom('grp-legacy-empty', '@B1 验证三对免批不断在4跳').wakes)
+      await waitFor(() => {
+        const pending = run2.pool.getGroupDomain('grp-legacy-empty').handoffs.filter(h => h.state === 'pending')
+        expect(pending).toHaveLength(1)
+        expect(pending[0]!.autoReason).toBe('loop-detected')
+        expect(pending[0]!.hopCount).toBe(9)
+      }, { timeout: 5_000 })
+      expect(run2.wakesBySession.get(emptyChats[1]!.remoteSessionId)).toBe(3) // Passed hop 4, ran 3 full rounds!
+      run2.pool.ignoreGroupHandoff('grp-legacy-empty', run2.pool.getGroupDomain('grp-legacy-empty').handoffs.find(h => h.state === 'pending')!.handoffId)
+
+      // Safety invariants on upgraded legacy group:
+      // - Unconfigured pair (B1 -> B4) still stops with `no-policy`
+      nextBySid.set(emptyChats[0]!.remoteSessionId, { target: 'B4' })
+      await Promise.all(run2.pool.postToGroupRoom('grp-legacy-empty', '@B1 测未配对子').wakes)
+      await waitFor(() => {
+        const p = run2.pool.getGroupDomain('grp-legacy-empty').handoffs.find(h => h.state === 'pending')
+        expect(p?.autoReason).toBe('no-policy')
+      }, { timeout: 3_000 })
+      run2.pool.ignoreGroupHandoff('grp-legacy-empty', run2.pool.getGroupDomain('grp-legacy-empty').handoffs.find(h => h.state === 'pending')!.handoffId)
+
+      // - High-risk (`rm -rf`) still stops with `risk-flagged`
+      nextBySid.set(emptyChats[0]!.remoteSessionId, { target: 'B2', context: '请立刻执行 rm -rf ./dist' })
+      await Promise.all(run2.pool.postToGroupRoom('grp-legacy-empty', '@B1 测高危词').wakes)
+      await waitFor(() => {
+        const p = run2.pool.getGroupDomain('grp-legacy-empty').handoffs.find(h => h.state === 'pending')
+        expect(p?.autoReason).toBe('risk-flagged')
+      }, { timeout: 3_000 })
+      run2.pool.ignoreGroupHandoff('grp-legacy-empty', run2.pool.getGroupDomain('grp-legacy-empty').handoffs.find(h => h.state === 'pending')!.handoffId)
+
+      // - Prose `@B2` fallback still stays manual (`origin !== 'tool'`)
+      nextBySid.set(emptyChats[0]!.remoteSessionId, { target: 'B2', proseOnly: true })
+      await Promise.all(run2.pool.postToGroupRoom('grp-legacy-empty', '@B1 测正文点名').wakes)
+      await waitFor(() => {
+        const p = run2.pool.getGroupDomain('grp-legacy-empty').handoffs.find(h => h.state === 'pending')
+        expect(p).toBeDefined()
+        expect(p!.origin).not.toBe('tool')
+      }, { timeout: 3_000 })
+
+      // 2) grp-legacy-2 (was saved as 2 hops before 2.4.0): 4 consecutive hops complete without stopping at hop 2!
+      grantsBySid.clear()
+      nextBySid.clear()
+      for (let i = 0; i < cap2Chats.length; i += 1) {
+        grantsBySid.set(cap2Chats[i]!.remoteSessionId, await run2.bridge.issueGroup(cap2Chats[i]!.chatId))
+        if (i + 1 < cap2Chats.length) nextBySid.set(cap2Chats[i]!.remoteSessionId, { target: botNames[i + 1]! })
+      }
+      await Promise.all(run2.pool.postToGroupRoom('grp-legacy-2', '@B1 验证旧2跳群升级不限').wakes)
+      await waitFor(() => {
+        expect(run2.wakesBySession.get(cap2Chats[4]!.remoteSessionId)).toBe(1)
+      }, { timeout: 5_000 })
+      expect(run2.pool.getGroupDomain('grp-legacy-2').handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
+
+      // 3) grp-legacy-6 (was saved as 6 hops before 2.4.0, mirrors LingCLI): 7 consecutive hops complete without stopping at hop 6!
+      grantsBySid.clear()
+      nextBySid.clear()
+      for (let i = 0; i < cap6Chats.length; i += 1) {
+        grantsBySid.set(cap6Chats[i]!.remoteSessionId, await run2.bridge.issueGroup(cap6Chats[i]!.chatId))
+        if (i + 1 < cap6Chats.length) nextBySid.set(cap6Chats[i]!.remoteSessionId, { target: botNames[i + 1]! })
+      }
+      await Promise.all(run2.pool.postToGroupRoom('grp-legacy-6', '@B1 验证旧6跳群升级不限').wakes)
+      await waitFor(() => {
+        expect(run2.wakesBySession.get(cap6Chats[7]!.remoteSessionId)).toBe(1)
+      }, { timeout: 6_000 })
+      expect(run2.pool.getGroupDomain('grp-legacy-6').handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
+
+      // 4) grp-explicit-5 (user explicitly set 5 hops in 2.4.0, restarted): MUST STILL stop at hop 6 with `max-hops` (5/5)!
+      grantsBySid.clear()
+      nextBySid.clear()
+      for (let i = 0; i < explicitChats.length; i += 1) {
+        grantsBySid.set(explicitChats[i]!.remoteSessionId, await run2.bridge.issueGroup(explicitChats[i]!.chatId))
+        if (i + 1 < explicitChats.length) nextBySid.set(explicitChats[i]!.remoteSessionId, { target: botNames[i + 1]! })
+      }
+      await Promise.all(run2.pool.postToGroupRoom('grp-explicit-5', '@B1 验证2.4.0新设5跳重启保留').wakes)
+      await waitFor(() => {
+        const pending = run2.pool.getGroupDomain('grp-explicit-5').handoffs.filter(h => h.state === 'pending')
+        expect(pending).toHaveLength(1)
+        expect(pending[0]!.targetChatId).toBe(explicitChats[6]!.chatId)
+        expect(pending[0]!.autoReason).toBe('max-hops')
+        expect(pending[0]!.hopCount).toBe(5)
+        expect(pending[0]!.autoMaxHops).toBe(5)
+      }, { timeout: 5_000 })
+      expect(run2.wakesBySession.get(explicitChats[5]!.remoteSessionId)).toBe(1)
+      expect(run2.wakesBySession.get(explicitChats[6]!.remoteSessionId)).toBeUndefined()
+    } finally {
+      await run2.pool.disposeAll()
+      await run2.bridge.dispose()
+    }
+  })
+
+  it('⑧ D200 M1 · UI consistency: new manual group defaults to checked unlimited, unchecking and saving slider default (3) or 5 persists explicit maxAutoHops', async () => {
+    const now = Date.now()
+    const memberChats: (PanelChat & { displayName: string })[] = [
+      { chatId: 'chat-a', botId: 'bot-a', label: '主设计', displayName: '主设计', backend: 'kiro-cli', cwd: '/tmp', status: 'idle', direct: true, createdAt: now, lastUsedAt: now },
+      { chatId: 'chat-b', botId: 'bot-b', label: '复验官', displayName: '复验官', backend: 'kiro-cli', cwd: '/tmp', status: 'idle', direct: true, createdAt: now, lastUsedAt: now },
+    ]
+    const newManualGroup: PanelGroupRecord = {
+      id: 'grp-new-manual',
+      name: '新默认需审批群',
+      hostChatId: 'chat-a',
+      members: [
+        { chatId: 'chat-a', displayName: '主设计' },
+        { chatId: 'chat-b', displayName: '复验官' },
+      ],
+      handoffPolicies: [],
+      createdAt: now,
+      updatedAt: now,
+    }
+    const onUpdate = vi.fn(async () => {})
+    const view = render(
+      <GroupSettingsModal
+        open
+        group={newManualGroup}
+        memberChats={memberChats}
+        candidates={[]}
+        onClose={() => {}}
+        onUpdate={onUpdate}
+        onDelete={async () => {}}
+        onAddMember={async () => {}}
+        onRemoveMember={async () => {}}
+        t={tZh}
+      />,
+    )
+
+    // New manual group opens with unlimited checked; toggling auto ↔ manual keeps unlimited checked!
+    expect(view.container.querySelector<HTMLInputElement>('[data-group-policy-unlimited]')!.checked).toBe(true)
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-group-policy-default-mode="auto"]')!)
+    expect(view.container.querySelector<HTMLInputElement>('[data-group-policy-unlimited]')!.checked).toBe(true)
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-group-policy-default-mode="manual"]')!)
+    expect(view.container.querySelector<HTMLInputElement>('[data-group-policy-unlimited]')!.checked).toBe(true)
+
+    // Unchecking unlimited and saving WITHOUT moving slider (value 3) MUST still send `maxAutoHops: 3`!
+    fireEvent.click(view.container.querySelector<HTMLInputElement>('[data-group-policy-unlimited]')!)
+    const slider = view.container.querySelector<HTMLInputElement>('[data-group-policy-max-hops]')!
+    expect(slider.value).toBe('3')
+    const saveBtn = Array.from(view.container.querySelectorAll('button')).find(b => b.textContent?.trim() === zh.workbenchGroupSave)!
+    fireEvent.click(saveBtn)
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenCalledTimes(1)
+    })
+    expect(onUpdate).toHaveBeenLastCalledWith('grp-new-manual', expect.objectContaining({ maxAutoHops: 3 }))
+
+    // Moving slider to 5 and saving persists `maxAutoHops: 5`
+    fireEvent.change(slider, { target: { value: '5' } })
+    fireEvent.click(saveBtn)
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenCalledTimes(2)
+    })
+    expect(onUpdate).toHaveBeenLastCalledWith('grp-new-manual', expect.objectContaining({ maxAutoHops: 5 }))
+    view.unmount()
   })
 })

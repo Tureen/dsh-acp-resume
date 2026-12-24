@@ -682,7 +682,8 @@ describe('D185 · Human Checkpoint Reset for Auto-Handoff Hops & Cycle Window', 
         expect(sys).toBeDefined()
         expect(sys!.handoff?.by).toBe('policy')
         expect(sys!.handoff?.hops).toBe(1)
-        expect(sys!.summary).toContain('第 1/3 跳')
+        expect(sys!.handoff?.maxAutoHops).toBe(0)
+        expect(sys!.summary).toContain('第 1 跳')
       }, { timeout: 3_000 })
     } finally {
       await pool.disposeAll()

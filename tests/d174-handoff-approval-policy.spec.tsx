@@ -854,6 +854,9 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
         t={t}
       />,
     )
+    const unlimitedToggle = modalView.container.querySelector<HTMLInputElement>('[data-group-policy-unlimited]')!
+    expect(unlimitedToggle.checked).toBe(true)
+    fireEvent.click(unlimitedToggle)
     const hopsSlider = modalView.container.querySelector<HTMLInputElement>('[data-group-policy-max-hops]')!
     expect(hopsSlider.min).toBe('1')
     expect(hopsSlider.max).toBe('20')

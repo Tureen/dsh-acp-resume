@@ -243,7 +243,7 @@ describe('D186 · Group-Level Unified Auto-Hop Budget (1–6, default 3) & Contr
       expect(() => pool.updateGroup(group.id, { maxAutoHops: -1 })).toThrow(/0 \(unlimited\) or an integer between 1 and 20/)
       expect(() => pool.updateGroup(group.id, { maxAutoHops: 21 })).toThrow(/0 \(unlimited\) or an integer between 1 and 20/)
 
-      // Default (maxAutoHops omitted on group AND policies): 3 consecutive auto hops -> A→B (1/3) → B→C (2/3) → C→D (3/3) complete; D→E stops!
+      // Default (D200 M1: maxAutoHops omitted on group AND policies): unlimited -> entire 8-Bot pipeline (7 hops) completes with zero interruptions!
       pool.updateGroup(group.id, {
         handoffPolicies: [
           { id: 'p-1', fromBotId: bots[0]!.id, toBotId: bots[1]!.id, mode: 'auto-when-viewing', enabled: true },
@@ -260,20 +260,13 @@ describe('D186 · Group-Level Unified Auto-Hop Budget (1–6, default 3) & Contr
         if (i + 1 < names.length) nextTargetBySid.set(sids[i]!, names[i + 1]!)
       }
 
-      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 跑默认3跳').wakes)
+      await Promise.all(pool.postToGroupRoom(group.id, '@BotA 跑默认不限跳').wakes)
       await waitFor(() => {
-        const pending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
-        expect(pending).toHaveLength(1)
-        expect(pending[0]!.targetChatId).toBe(chats[4])
-        expect(pending[0]!.autoReason).toBe('max-hops')
-        expect(pending[0]!.hopCount).toBe(3)
-        expect(pending[0]!.autoMaxHops).toBe(3)
-      }, { timeout: 3_000 })
-      expect(wakesBySession.get(sids[3]!)).toBe(1) // BotD woken (hop 3/3)
-      expect(wakesBySession.get(sids[4]!)).toBeUndefined() // BotE NOT woken
+        expect(wakesBySession.get(sids[7]!)).toBe(1) // BotH woken (hop 7, unlimited!)
+      }, { timeout: 5_000 })
+      expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
 
-      // Ignore old pending, set group-level maxAutoHops: 6 (even if policies carry legacy maxAutoHops: 2!)
-      pool.ignoreGroupHandoff(group.id, pool.getGroupDomain(group.id).handoffs.find(h => h.state === 'pending')!.handoffId)
+      // Set explicit group-level maxAutoHops: 6 (even if policies carry legacy maxAutoHops: 2!)
       const updatedGroup = pool.updateGroup(group.id, {
         maxAutoHops: 6,
         handoffPolicies: [
@@ -298,8 +291,8 @@ describe('D186 · Group-Level Unified Auto-Hop Budget (1–6, default 3) & Contr
         expect(pending[0]!.hopCount).toBe(6)
         expect(pending[0]!.autoMaxHops).toBe(6)
       }, { timeout: 4_000 })
-      expect(wakesBySession.get(sids[6]!)).toBe(1) // BotG woken (hop 6/6)
-      expect(wakesBySession.get(sids[7]!)).toBeUndefined() // BotH NOT woken
+      expect(wakesBySession.get(sids[6]!)).toBe(2) // BotG woken again (hop 6/6)
+      expect(wakesBySession.get(sids[7]!)).toBe(1) // BotH NOT woken a second time!
     } finally {
       await pool.disposeAll()
       await bridge.dispose()
@@ -511,7 +504,13 @@ describe('D186 · Group-Level Unified Auto-Hop Budget (1–6, default 3) & Contr
       />,
     )
 
-    // Single group-level slider accepts 1..20 and defaults to 3 even when legacy policy has maxAutoHops: 2!
+    // D200 M1: Unset group cap defaults to checked unlimited even when legacy policy has maxAutoHops: 2!
+    const unlimitedToggle = view.container.querySelector<HTMLInputElement>('[data-group-policy-unlimited]')!
+    expect(unlimitedToggle.checked).toBe(true)
+    expect(view.container.querySelector('[data-group-policy-hops-label]')?.textContent).toBe('本群连续自动：不限跳数')
+
+    // Uncheck unlimited -> single group-level slider accepts 1..20 (default 3)
+    fireEvent.click(unlimitedToggle)
     const slider = view.container.querySelector<HTMLInputElement>('[data-group-policy-max-hops]')!
     expect(slider).not.toBeNull()
     expect(slider.min).toBe('1')
@@ -595,24 +594,23 @@ describe('D186 · Group-Level Unified Auto-Hop Budget (1–6, default 3) & Contr
       expect((await mcpCall(grantA.url, grantA.token, 'create_task', { title: '带任务往返验证', status: 'doing', assignee: stA.chatId, notes: '核查去重与3跳默认' })).isError).toBe(false)
       taskId = pool.getGroupDomain(group.id).tasks[0]!.id
 
-      // Legacy group MUST default to 3 hops AND dedup task-window edges so A→B (1/3) → B→A (2/3) → A→B (3/3) ALL auto-approve,
-      // then 2nd B→A stops on hop budget (`max-hops`, cap 3)!
+      // D200 M1: Legacy group with unset group cap defaults to unlimited AND dedups task-window edges so 3 full round-trips
+      // (6 auto hops: A→B→A→B→A→B→A) complete automatically, then 4th A→B stops on `loop-detected`!
       await Promise.all(pool.postToGroupRoom(group.id, '@BotA 启动存量群带任务往返').wakes)
       await waitFor(() => {
-        expect(aRound).toBe(2)
-        expect(bRound).toBe(2)
+        expect(aRound).toBe(4)
+        expect(bRound).toBe(3)
         const pending = pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')
         expect(pending).toHaveLength(1)
-        expect(pending[0]!.summary).toBe('带任务 B→A 第2次')
-        expect(pending[0]!.autoReason).toBe('max-hops')
-        expect(pending[0]!.hopCount).toBe(3)
-        expect(pending[0]!.autoMaxHops).toBe(3)
-      }, { timeout: 4_000 })
+        expect(pending[0]!.summary).toBe('带任务 A→B 第4次')
+        expect(pending[0]!.autoReason).toBe('loop-detected')
+        expect(pending[0]!.hopCount).toBe(6)
+      }, { timeout: 5_000 })
 
       const sysApproved = pool.readGroupPosts(group.id).filter(
         (e): e is GroupSystemNotice => e.kind === 'system' && e.event === 'handoff-approved',
       )
-      expect(sysApproved.map(e => `${e.handoff?.hops}/${e.handoff?.maxAutoHops}`)).toEqual(['1/3', '2/3', '3/3'])
+      expect(sysApproved.map(e => `${e.handoff?.hops}/${e.handoff?.maxAutoHops}`)).toEqual(['1/0', '2/0', '3/0', '4/0', '5/0', '6/0'])
     } finally {
       await pool.disposeAll()
       await bridge.dispose()

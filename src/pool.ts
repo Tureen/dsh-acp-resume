@@ -87,6 +87,7 @@ import {
   GROUP_MAX_AUTO_HOPS_DEFAULT,
   GROUP_MAX_AUTO_HOPS_MAX,
   GROUP_MAX_AUTO_HOPS_MIN,
+  GROUP_MAX_AUTO_HOPS_SCHEMA_VERSION,
   GROUP_MAX_AUTO_HOPS_UNLIMITED,
   GROUP_MAX_CONCURRENT_WAKES,
   GROUP_POST_MAX_CHARS,
@@ -1268,7 +1269,7 @@ function sanitizeBotProfile(raw: unknown): BotProfile | undefined {
   }
 }
 
-function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; readonly droppedMembers: number } {
+function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; readonly droppedMembers: number; readonly migratedLegacyHops?: boolean } {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { droppedMembers: 0 }
   const rec = raw as Record<string, unknown>
   const id = rec['id']
@@ -1321,11 +1322,21 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
     ? rawDefaultMode
     : undefined
   const rawMaxHops = rec['maxAutoHops']
-  const maxAutoHops = typeof rawMaxHops === 'number'
+  const parsedMaxHops = typeof rawMaxHops === 'number'
     && Number.isSafeInteger(rawMaxHops)
     && (rawMaxHops === GROUP_MAX_AUTO_HOPS_UNLIMITED || (rawMaxHops >= GROUP_MAX_AUTO_HOPS_MIN && rawMaxHops <= GROUP_MAX_AUTO_HOPS_MAX))
     ? rawMaxHops
     : undefined
+  const rawMaxHopsVersion = rec['maxAutoHopsVersion'] === GROUP_MAX_AUTO_HOPS_SCHEMA_VERSION
+    ? GROUP_MAX_AUTO_HOPS_SCHEMA_VERSION
+    : undefined
+  // D200 M1 (2.4.0): Pre-2.4.0 legacy groups omit `maxAutoHopsVersion`; normalize any saved legacy finite cap (e.g. 2 or 6)
+  // to unlimited (0) with `maxAutoHopsVersion: 2`, while preserving explicit finite caps saved in 2.4.0+.
+  const migratedLegacyHops = rawMaxHopsVersion === undefined
+    && parsedMaxHops !== undefined
+    && parsedMaxHops !== GROUP_MAX_AUTO_HOPS_UNLIMITED
+  const maxAutoHops = migratedLegacyHops ? GROUP_MAX_AUTO_HOPS_UNLIMITED : parsedMaxHops
+  const maxAutoHopsVersion = migratedLegacyHops ? GROUP_MAX_AUTO_HOPS_SCHEMA_VERSION : rawMaxHopsVersion
   const handoffPolicies = sanitizeGroupHandoffPolicies(rec['handoffPolicies'])
   const rawGroupRules = typeof rec['groupRules'] === 'string' ? normalizeGroupRulesText(rec['groupRules']) : ''
   const groupRules = rawGroupRules !== '' && Buffer.byteLength(rawGroupRules, 'utf8') <= GROUP_RULES_MAX_BYTES
@@ -1344,6 +1355,7 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
       ...(revision === undefined ? {} : { revision }),
       ...(handoffDefaultMode === undefined ? {} : { handoffDefaultMode }),
       ...(maxAutoHops === undefined ? {} : { maxAutoHops }),
+      ...(maxAutoHopsVersion === undefined ? {} : { maxAutoHopsVersion }),
       ...(handoffPolicies === undefined ? {} : { handoffPolicies }),
       ...(groupRules === undefined ? {} : { groupRules }),
       ...(groupRulesUpdatedAt === undefined ? {} : { groupRulesUpdatedAt }),
@@ -1352,6 +1364,7 @@ function sanitizeGroupRecord(raw: unknown): { readonly record?: GroupRecord; rea
       updatedAt,
     },
     droppedMembers,
+    ...(migratedLegacyHops ? { migratedLegacyHops: true } : {}),
   }
 }
 
@@ -1467,9 +1480,11 @@ class ChatRegistry implements RosterStore {
         const cleanGroups: GroupRecord[] = []
         let droppedGroups = 0
         let droppedMembers = 0
+        let migratedLegacyHopsCount = 0
         for (const item of rawGroups) {
           const res = sanitizeGroupRecord(item)
           droppedMembers += res.droppedMembers
+          if (res.migratedLegacyHops === true) migratedLegacyHopsCount += 1
           if (res.record !== undefined) cleanGroups.push(res.record)
           else droppedGroups += 1
         }
@@ -1478,6 +1493,14 @@ class ChatRegistry implements RosterStore {
         }
         if (cleanGroups.length === 0) delete this.file.groups
         else this.file.groups = cleanGroups
+        // D200 M1: atomically persist one-time normalization of pre-2.4.0 finite `maxAutoHops` to unlimited (`0` + `maxAutoHopsVersion: 2`).
+        if (migratedLegacyHopsCount > 0) {
+          try {
+            this.write(this.file)
+          } catch (error: unknown) {
+            onWarn?.(`acp-resume: failed to persist D200 legacy group maxAutoHops migration (${toError(error).message})`)
+          }
+        }
       }
     }
     let invalidSessionBotIds = 0
@@ -4513,6 +4536,7 @@ export class AcpSessionPool {
       handoffDefaultMode = patch.handoffDefaultMode
     }
     let groupMaxAutoHops = existing.maxAutoHops
+    let maxAutoHopsVersion = existing.maxAutoHopsVersion
     if (patch.maxAutoHops !== undefined) {
       const validHop = typeof patch.maxAutoHops === 'number'
         && Number.isSafeInteger(patch.maxAutoHops)
@@ -4522,6 +4546,7 @@ export class AcpSessionPool {
         throw new Error(`acp-resume: maxAutoHops must be 0 (unlimited) or an integer between ${GROUP_MAX_AUTO_HOPS_MIN} and ${GROUP_MAX_AUTO_HOPS_MAX}`)
       }
       groupMaxAutoHops = patch.maxAutoHops
+      maxAutoHopsVersion = GROUP_MAX_AUTO_HOPS_SCHEMA_VERSION
     }
     let handoffPolicies = existing.handoffPolicies
     if (patch.handoffPolicies !== undefined) {
@@ -4580,7 +4605,7 @@ export class AcpSessionPool {
         if (seenPairs.has(pairKey)) continue
         seenPairs.add(pairKey)
         const rawMax = rawPol.maxAutoHops
-        const defaultHopForPolicy = groupMaxAutoHops ?? (handoffDefaultMode === 'auto' ? GROUP_MAX_AUTO_HOPS_UNLIMITED : GROUP_MAX_AUTO_HOPS_DEFAULT)
+        const defaultHopForPolicy = groupMaxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT
         const maxAutoHops = mode === 'require-approval'
           ? undefined
           : rawMax === undefined
@@ -4646,6 +4671,7 @@ export class AcpSessionPool {
       ...(hostChatId === undefined ? {} : { hostChatId }),
       ...(handoffDefaultMode === undefined ? {} : { handoffDefaultMode }),
       ...(groupMaxAutoHops === undefined ? {} : { maxAutoHops: groupMaxAutoHops }),
+      ...(maxAutoHopsVersion === undefined ? {} : { maxAutoHopsVersion }),
       ...(handoffPolicies === undefined ? {} : { handoffPolicies }),
       ...(groupRules === undefined ? {} : { groupRules }),
       ...(groupRulesUpdatedAt === undefined ? {} : { groupRulesUpdatedAt }),
@@ -8456,7 +8482,7 @@ export class AcpSessionPool {
       const baseAutoHops = isPolicyApproved ? Math.max(matchedHandoff?.hopCount ?? 0, priorAutoHops) : 0
       const policyHops = isPolicyApproved ? baseAutoHops + 1 : undefined
       const policyMaxHops = isPolicyApproved
-        ? (input.maxAutoHops ?? group.maxAutoHops ?? (group.handoffDefaultMode === 'auto' ? GROUP_MAX_AUTO_HOPS_UNLIMITED : GROUP_MAX_AUTO_HOPS_DEFAULT))
+        ? (input.maxAutoHops ?? group.maxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT)
         : undefined
       const handoffMeta: GroupHandoffMeta = {
         handoffId: activeHandoffId,

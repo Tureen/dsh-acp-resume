@@ -2450,7 +2450,7 @@ export function GroupSettingsModal({
   const [policies, setPolicies] = useState<readonly PanelGroupHandoffPolicy[]>([])
   const [policyFromBotId, setPolicyFromBotId] = useState('')
   const [policyToBotId, setPolicyToBotId] = useState('')
-  const [unlimitedHops, setUnlimitedHops] = useState(false)
+  const [unlimitedHops, setUnlimitedHops] = useState(true)
   const [groupMaxHops, setGroupMaxHops] = useState(3)
   const [groupRules, setGroupRules] = useState('')
   const [busy, setBusy] = useState(false)
@@ -2484,7 +2484,7 @@ export function GroupSettingsModal({
     const initialDefaultMode: 'manual' | 'auto' = group.handoffDefaultMode === 'auto' ? 'auto' : 'manual'
     setHandoffDefaultMode(initialDefaultMode)
     setPolicies((group.handoffPolicies ?? []).filter(p => p.enabled))
-    const initialMaxHops = group.maxAutoHops ?? (initialDefaultMode === 'auto' ? 0 : 3)
+    const initialMaxHops = group.maxAutoHops ?? 0
     if (initialMaxHops === 0) {
       setUnlimitedHops(true)
       setGroupMaxHops(3)
@@ -2526,13 +2526,11 @@ export function GroupSettingsModal({
   const handleSwitchDefaultMode = useCallback((nextMode: 'manual' | 'auto') => {
     setHandoffDefaultMode(nextMode)
     if (nextMode === 'auto') {
-      if (group?.maxAutoHops === undefined) setUnlimitedHops(true)
       setPolicyFromBotId('*')
     } else {
-      if (group?.maxAutoHops === undefined) setUnlimitedHops(false)
       setPolicyFromBotId(prev => (prev === '*' ? (memberBots[0]?.botId ?? '') : prev))
     }
-  }, [group?.maxAutoHops, memberBots])
+  }, [memberBots])
 
   const handleAddPolicy = useCallback(() => {
     if (policyFromBotId === '' || policyToBotId === '' || policyFromBotId === policyToBotId) return
@@ -2596,7 +2594,7 @@ export function GroupSettingsModal({
         })
       const prevDefaultMode: 'manual' | 'auto' = group.handoffDefaultMode === 'auto' ? 'auto' : 'manual'
       const defaultModeChanged = handoffDefaultMode !== prevDefaultMode
-      const prevEffectiveHops = group.maxAutoHops ?? (prevDefaultMode === 'auto' ? 0 : 3)
+      const prevEffectiveHops = group.maxAutoHops ?? 0
       const maxHopsChanged = effectiveGroupHops !== prevEffectiveHops
       const prevRules = (group.groupRules ?? '').replace(/\r\n/g, '\n').trim()
       const rulesChanged = trimmedRules !== prevRules

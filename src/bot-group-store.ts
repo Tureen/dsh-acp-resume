@@ -256,11 +256,13 @@ export interface GroupHandoffPolicy {
   readonly createdAt?: number
 }
 
-/** Group-level consecutive auto-handoff hop bounds and defaults (D186 / D199, 2.4.0; `0` = unlimited). */
+/** Group-level consecutive auto-handoff hop bounds and defaults (D186 / D199 / D200 M1, 2.4.0; `0` = unlimited). */
 export const GROUP_MAX_AUTO_HOPS_UNLIMITED = 0
 export const GROUP_MAX_AUTO_HOPS_MIN = 1
 export const GROUP_MAX_AUTO_HOPS_MAX = 20
-export const GROUP_MAX_AUTO_HOPS_DEFAULT = 3
+export const GROUP_MAX_AUTO_HOPS_DEFAULT = GROUP_MAX_AUTO_HOPS_UNLIMITED
+/** Schema version marker on `GroupRecord.maxAutoHopsVersion` distinguishing 2.4.0+ explicit caps from pre-2.4.0 legacy caps (D200 M1). */
+export const GROUP_MAX_AUTO_HOPS_SCHEMA_VERSION = 2
 /** Relaxed cycle fuse (D199): allow up to 3 consecutive auto traversals of the same directed edge since the last human checkpoint; the 4th repeat stops with `loop-detected`. */
 export const GROUP_LOOP_EDGE_MAX_AUTO_REPEATS = 3
 
@@ -278,8 +280,14 @@ export interface GroupRecord {
   readonly revision?: number
   /** Group-level default handoff approval mode (`'manual'` whitelist default vs `'auto'` blacklist auto-all, D199, D6 additive). */
   readonly handoffDefaultMode?: GroupHandoffDefaultMode
-  /** Group-level consecutive automatic handoff hop budget (`0` = unlimited, or `1–20`; defaults to `0` in `'auto'` mode and `3` in `'manual'` mode, D186 / D199, D6 additive). */
+  /** Group-level consecutive automatic handoff hop budget (`0` = unlimited, or `1–20`; defaults to `0` unlimited in both `'manual'` and `'auto'` modes, D186 / D199 / D200 M1, D6 additive). */
   readonly maxAutoHops?: number
+  /**
+   * Schema version marker for `maxAutoHops` (D200 M1, 2.4.0, D6 additive).
+   * Pre-2.4.0 groups omit this field so legacy finite caps (e.g. `2` or `6`) are migrated on load to unlimited (`0`).
+   * Groups explicitly updated in 2.4.0+ carry `maxAutoHopsVersion: 2` so user-chosen finite caps (e.g. `5`) persist across restarts.
+   */
+  readonly maxAutoHopsVersion?: 2
   /** Reserved per-pair handoff approval policies (D132, D6 optional; defaults to empty `[]`, owner-editable only). */
   readonly handoffPolicies?: readonly GroupHandoffPolicy[]
   /** Human-authored group agreements / pinned decisions (<= 2 KiB UTF-8, strictly read-only to Bots, D189, D6 additive). */
@@ -369,8 +377,8 @@ export type GroupHandoffPolicyDecision =
  *   traversals of the same directed edge (`fromChatId -> targetChatId`) since the last human checkpoint (supporting up to
  *   3 full round-trips for both 2-Bot pairs and multi-node pipelines); the 4th consecutive repeat stops with `'loop-detected'`.
  *   (When `autoEdgeCounts` is omitted by legacy unit callers, falls back to `visitedChatIds.has(targetChatId)`.)
- * - Consecutive hop budget (D199): `groupMaxAutoHops === 0` (the default in `'auto'` mode, and opt-in in `'manual'` mode)
- *   disables the consecutive hop cap completely; finite values (`1..20`, default `3` in `'manual'` mode) stop at `hops >= maxHops`.
+ * - Consecutive hop budget (D199 / D200 M1): `groupMaxAutoHops === 0` (or omitted, the default in both `'manual'` and `'auto'`
+ *   modes) disables the consecutive hop cap completely; explicit finite values (`1..20`) stop at `hops >= maxHops`.
  */
 export function evaluateGroupHandoffPolicy(
   handoff: Pick<ProjectedGroupHandoff, 'origin' | 'state' | 'hopCount' | 'riskFlag'> & { readonly targetChatId?: string },
@@ -425,7 +433,7 @@ export function evaluateGroupHandoffPolicy(
     }
   }
 
-  const rawCap = pair.groupMaxAutoHops ?? (pair.groupDefaultMode === 'auto' ? GROUP_MAX_AUTO_HOPS_UNLIMITED : GROUP_MAX_AUTO_HOPS_DEFAULT)
+  const rawCap = pair.groupMaxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT
   if (rawCap === GROUP_MAX_AUTO_HOPS_UNLIMITED) {
     return { allowed: true, policyId, maxAutoHops: GROUP_MAX_AUTO_HOPS_UNLIMITED }
   }
