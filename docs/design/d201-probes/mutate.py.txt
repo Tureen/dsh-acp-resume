@@ -1,0 +1,50 @@
+import os, subprocess, sys, re
+R='/Users/Tulane/Developer/active-projects/dsh-acp-resume-reverify-232b/'
+B='src/bot-group-store.ts'; P='src/pool.ts'; WM='src/client/WorkbenchModals.tsx'; SD='src/client/SharedDomainPanel.tsx'; WS='src/client/workbench-source.ts'
+M={
+ 'n01-migrate-off': (P, "  const migratedLegacyHops = rawMaxHopsVersion === undefined\n", "  const migratedLegacyHops = false && rawMaxHopsVersion === undefined\n"),
+ 'n02-migrate-no-write': (P, "        if (migratedLegacyHopsCount > 0) {\n          try {\n            this.write(this.file)", "        if (false) {\n          try {\n            this.write(this.file)"),
+ 'n03-update-no-version': (P, "      groupMaxAutoHops = patch.maxAutoHops\n      maxAutoHopsVersion = GROUP_MAX_AUTO_HOPS_SCHEMA_VERSION\n", "      groupMaxAutoHops = patch.maxAutoHops\n"),
+ 'n04-sanitize-drop-version': (P, "      ...(maxAutoHops === undefined ? {} : { maxAutoHops }),\n      ...(maxAutoHopsVersion === undefined ? {} : { maxAutoHopsVersion }),\n      ...(handoffPolicies === undefined ? {} : { handoffPolicies }),\n      ...(groupRules === undefined ? {} : { groupRules }),\n      ...(groupRulesUpdatedAt === undefined ? {} : { groupRulesUpdatedAt }),\n      members,", "      ...(maxAutoHops === undefined ? {} : { maxAutoHops }),\n      ...(handoffPolicies === undefined ? {} : { handoffPolicies }),\n      ...(groupRules === undefined ? {} : { groupRules }),\n      ...(groupRulesUpdatedAt === undefined ? {} : { groupRulesUpdatedAt }),\n      members,"),
+ 'n05-update-forget-existing-version': (P, "    let maxAutoHopsVersion = existing.maxAutoHopsVersion\n", "    let maxAutoHopsVersion: 2 | undefined = undefined\n"),
+ 'n06-default-3': (B, "export const GROUP_MAX_AUTO_HOPS_DEFAULT = GROUP_MAX_AUTO_HOPS_UNLIMITED", "export const GROUP_MAX_AUTO_HOPS_DEFAULT = 3"),
+ 'n07-modal-initial-3': (WM, "    const initialMaxHops = group.maxAutoHops ?? 0\n", "    const initialMaxHops = group.maxAutoHops ?? 3\n"),
+ 'n08-modal-prev-3': (WM, "      const prevEffectiveHops = group.maxAutoHops ?? 0\n", "      const prevEffectiveHops = group.maxAutoHops ?? 3\n"),
+ 'n09-migrate-ignores-version': (P, "  const rawMaxHopsVersion = rec['maxAutoHopsVersion'] === GROUP_MAX_AUTO_HOPS_SCHEMA_VERSION\n    ? GROUP_MAX_AUTO_HOPS_SCHEMA_VERSION\n    : undefined", "  const rawMaxHopsVersion = undefined as 2 | undefined"),
+ 'n10-badge-default-3': (P, "        ? (input.maxAutoHops ?? group.maxAutoHops ?? GROUP_MAX_AUTO_HOPS_DEFAULT)\n", "        ? (input.maxAutoHops ?? group.maxAutoHops ?? 3)\n"),
+ 'n11-modal-state-false': (WM, "  const [unlimitedHops, setUnlimitedHops] = useState(true)\n", "  const [unlimitedHops, setUnlimitedHops] = useState(false)\n"),
+ 'm09-risk-off': (B, "  if (handoff.riskFlag === true) return { allowed: false, reason: 'risk-flagged' }\n", ""),
+ 'm15-walk-12': (P, "cursorHandoff.by === 'policy' && walkedAutoHops < 64) {", "cursorHandoff.by === 'policy' && walkedAutoHops < 12) {"),
+ 'm25-eq-mode-off': (WS, "    || a.handoffDefaultMode !== b.handoffDefaultMode\n", ""),
+}
+TESTS=['tests/d199-auto-all-and-unlimited-hops.spec.tsx','tests/d186-group-hops-and-roundtrip.spec.tsx','tests/d185-handoff-checkpoint-reset.spec.tsx','tests/d182-unconditional-auto-handoff.spec.tsx','tests/d174-handoff-approval-policy.spec.tsx','tests/d175-reverify-fixes.spec.tsx','tests/d183-reverify-fixes.spec.tsx','tests/d176-reverify-fixes.spec.ts']
+TESTS=[t for t in TESTS if os.path.exists(R+t)]
+mode=os.environ.get('MODE','suite')
+env=dict(os.environ, PATH='/Users/Tulane/.local/share/mise/installs/node/24.18.0/bin:'+os.environ['PATH'])
+norm=lambda s: re.sub(r'(ho|chat|grp|bot|rem)-[0-9a-f-]+|\d{13}|#\d+|\d\d:\d\d','X',s)
+for name in (sys.argv[1:] or list(M)):
+    path, old, new = M[name]; fp=R+path; orig=open(fp,encoding='utf-8').read()
+    if orig.count(old)!=1: print(name,'PATTERN',orig.count(old), flush=True); continue
+    try:
+        open(fp,'w',encoding='utf-8').write(orig.replace(old,new))
+        if mode=='probe':
+            try: os.remove('/tmp/d201/probe-m.txt')
+            except FileNotFoundError: pass
+            pf=R+'tests/rv201-probes.spec.tsx'
+            subprocess.run(['sed','-i','','s#/tmp/d201/probe.txt#/tmp/d201/probe-m.txt#',pf])
+            subprocess.run(['./node_modules/.bin/vitest','run','tests/rv201-probes.spec.tsx','-t','rv'],cwd=R,env=env,capture_output=True,text=True,timeout=600)
+            subprocess.run(['sed','-i','','s#/tmp/d201/probe-m.txt#/tmp/d201/probe.txt#',pf])
+            base={l.split(' ')[0]:norm(l) for l in open('/tmp/d201/probe.txt') if re.match(r'^[QS]\d+ ',l)}
+            got={l.split(' ')[0]:norm(l) for l in open('/tmp/d201/probe-m.txt')} if os.path.exists('/tmp/d201/probe-m.txt') else {}
+            print(name,'PROBE-DIFF',[k for k in base if base[k]!=got.get(k)], flush=True); continue
+        if mode=='full':
+            try: os.remove('/var/folders/28/5k8qmyzd7ndgj1z4bjtrcbgh0000gp/T/groups/grp-toolhub.jsonl')
+            except FileNotFoundError: pass
+            args=['./node_modules/.bin/vitest','run','--exclude','tests/rv201-*']
+        else:
+            args=['./node_modules/.bin/vitest','run',*TESTS]
+        r=subprocess.run(args,cwd=R,env=env,capture_output=True,text=True,timeout=1500)
+        print(('FULL ' if mode=='full' else '')+name, 'KILLED' if r.returncode!=0 else 'SURVIVED', flush=True)
+    finally:
+        open(fp,'w',encoding='utf-8').write(orig)
+print('suites', TESTS)

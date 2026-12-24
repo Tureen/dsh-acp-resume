@@ -1,0 +1,50 @@
+# 二轮探针 @ b2640f6:Q1–Q17 为 D200 原样重跑,S1–S6 为本轮新增
+Q1 {"mode":null,"cap":null,"edges":["设计→复验:auto","复验→发布:auto","发布→设计:auto","设计→复验:auto","复验→发布:auto","发布→设计:auto"]}
+Q2 {"pipeline":["A→B:auto","B→C:auto","C→D:auto","D→E:auto","E→F:auto","F→G:auto","G→H:auto"],"pingpong":{"autos":6,"asks":["A→B:ASK(loop-detected)"],"seq":"A→B:auto B→A:auto A→B:auto B→A:auto A→B:auto B→A:auto A→B:ASK(loop-detected)"},"pingpongCard":{"card":"为什么问你：B → A → B 成环","path":["B","A","B"]},"ring":{"autos":9,"asks":["A→B:ASK(loop-detected)"]}}
+Q3 {"edges":["A→C:auto","B→A:ASK(require-approval)","B→C:ASK(require-approval)","D→B:auto","D→C:ASK(require-approval)"],"cardForBtoC":null}
+Q4 {"r":{"stored":["*→C:auto-when-viewing"],"edges":["A→C:auto","B→C:auto"]},"err":null}
+Q5 {"edges":["A→B:ASK(risk-flagged)","C→B:ASK(null)"],"origins":["A:tool:true","C:text-fallback:false"]}
+Q6 {"edges":{"autos":7,"asks":[]},"lastBadges":["",""]}
+Q7 {"hops 0":"OK cap=0 mode=-","hops 1":"OK cap=1 mode=-","hops 20":"OK cap=20 mode=-","hops 21":"ERR axAutoHops must be 0 (unlimited) or an integer between 1 ","hops -1":"ERR axAutoHops must be 0 (unlimited) or an integer between 1 ","hops 2.5":"ERR axAutoHops must be 0 (unlimited) or an integer between 1 ","hops 7":"OK cap=7 mode=-","hops \"0\"":"ERR axAutoHops must be 0 (unlimited) or an integer between 1 ","mode x":"ERR andoffDefaultMode must be manual or auto","mode auto":"OK cap=7 mode=auto","to *":"ERR andoff policy fromBotId and toBotId must be valid bot IDs","* to *":"ERR andoff policy fromBotId and toBotId must be valid bot IDs","* to nonmember":"ERR andoff policy Bots must both be current members of the gr","** to B":"ERR andoff policy fromBotId and toBotId must be valid bot IDs","* to B ok":"OK cap=7 mode=auto"}
+Q8 {"after":{"mode":"auto","cap":0,"pols":["*→C:require-approval"]},"forged":{"mode AUTO":"mode=- cap=0","cap 21":"mode=auto cap=-","cap -1":"mode=auto cap=-","cap 0":"mode=auto cap=0"}}
+Q9 {"r1":["A→B:auto","B→C:auto"],"notices":[{"lead":"B → C 已自动交接B→C#109:56设为需审批","lock":true,"disable":false},{"lead":"A → B 已自动交接A→B#109:56设为需审批","lock":true,"disable":false}],"lockPayload":["A→C:auto-when-viewing","B→C:require-approval"],"afterLock":["A→B:auto","A→C:auto"],"afterDisable":["A→C:auto"]}
+Q10 {"first":{"autos":6,"asks":["A→B:ASK(loop-detected)"]},"pending":"A→B","afterAllow":{"autos":6,"asks":["B→A:ASK(loop-detected)"]}}
+Q11 {"cap6":{"before":{"unlimited":false,"slider":"6"},"afterSwitch":{"unlimited":false,"slider":"6","hint":"默认全群结构化交接自动放行（默认不限跳数、同边最多连续 3 轮往返、高危词仍拦）","fromOptions":[["任意成员","A","B","C"]]},"rows":["A → B自动放行删除","B → C自动放行删除","任意成员 → C需人工审批删除"],"payload":{"mode":"auto","maxAutoHops":6,"pols":["bot:auto-when-viewing:6","bot:auto-when-viewing:6","*:require-approval:-"]}},"unset":{"before":{"unlimited":true,"slider":null},"afterSwitch":{"unlimited":true,"slider":null,"hint":"默认全群结构化交接自动放行（默认不限跳数、同边最多连续 3 轮往返、高危词仍拦）","fromOptions":[["任意成员","A","B","C"]]},"rows":["A → B自动放行删除","B → C自动放行删除","任意成员 → C需人工审批删除"],"payload":{"mode":"auto","maxAutoHops":0,"pols":["bot:auto-when-viewing:0","bot:auto-when-viewing:0","*:require-approval:-"]}}}
+Q12 {"turns":101,"autos":75,"asks":[]}
+Q13 {"auto-unlimited":["已按策略自动交接：A → B（第 1 跳）","已按策略自动交接：B → C（第 2 跳）"],"manual-cap5":["已按策略自动交接：A → B（第 1/5 跳）","已按策略自动交接：B → C（第 2/5 跳）"]}
+Q14 {"cards":["B→A:risk-flagged:为什么问你：含敏感操作:enable=false","A→C:require-approval:为什么问你：该对子已设为手动审批:enable=false"]}
+Q15 {"r1":["A→C:auto","A→B:auto","B→C:auto"],"rows":["B → C :设为需审批","A → B :设为需审批","A → C :关闭免批"],"afterDisableRule":["A→C:auto"],"afterLockBtoC":["B→C:ASK(require-approval)"]}
+Q16 {"whileBusy":{"edges":["A→B:auto"],"queued":1,"bRuns":1},"after":{"edges":["A→B:auto"],"bRuns":2,"approvals":["A→B:policy1"]}}
+Q17 {"turns":16,"autos":15,"asks":["R0→R1:ASK(loop-detected)"]}
+S1 {"firstLoad":["absent:-/v-","cap1:0/v2","cap2:0/v2","cap6:0/v2","cap0:0/v-","v2cap5:5/v2","v2cap6:6/v2","vStr:0/v2","cap21:-/v-","v3cap4:0/v2"],"onDisk1":["absent:-/v-","cap1:0/v2","cap2:0/v2","cap6:0/v2","cap0:0/v-","v2cap5:5/v2","v2cap6:6/v2","vStr:0/v2","cap21:-/v-","v3cap4:0/v2"],"wroteOnFirstLoad":true,"wroteOnSecondLoad":false,"secondSame":true}
+S2 {"cap":null,"autos":9,"asks":["设计→复验:ASK(loop-detected)"],"firstFive":["设计→复验:auto","复验→发布:auto","发布→设计:auto","设计→复验:auto","复验→发布:auto"]}
+S3 {"capAfterLoad":"0/v2","autos":7,"asks":[]}
+S4 {"steps":{"set5":"5/v2","rename":"5/v2","policies":"5/v2","modeAuto":"5/v2","modeManual":"5/v2","pinRule":"5/v2","host":"5/v2","removeMember":"5/v2","addMember":"5/v2","policiesAgain":"5/v2","run5":"{\"autos\":5,\"asks\":[\"F→G:ASK(max-hops)\"]}"},"afterRestart":["G2:5/v2"]}
+S5 {"inMemory":["LingCLI 专题:0/v2","Toolhub专题:-/v-","dsh 插件开发:-/v-","日常工作:-/v-","灵基:-/v-","专利编写:-/v-","云 Workspace 专题:-/v-"],"onDiskBefore":["云 Workspace 专题:-/v-","专利编写:-/v-","灵基:-/v-","日常工作:-/v-","dsh 插件开发:-/v-","Toolhub专题:-/v-","LingCLI 专题:6/v-"],"onDiskAfter":["云 Workspace 专题:-/v-","专利编写:-/v-","灵基:-/v-","日常工作:-/v-","dsh 插件开发:-/v-","Toolhub专题:-/v-","LingCLI 专题:0/v2"],"sameExceptHopFields":true,"changedTopKeys":["groups"],"sessions":[486,486],"bots":[29,29]}
+S6 {"absent":{"open0":{"unlimited":true,"slider":null},"afterAuto":{"unlimited":true,"slider":null},"afterManual":{"unlimited":true,"slider":null},"afterUncheck":{"unlimited":false,"slider":"3"},"saved":{"maxAutoHops":3,"mode":"-"}},"zero":{"open0":{"unlimited":true,"slider":null},"afterAuto":{"unlimited":true,"slider":null},"afterManual":{"unlimited":true,"slider":null},"afterUncheck":{"unlimited":false,"slider":"3"},"saved":{"maxAutoHops":3,"mode":"-"}},"five":{"open0":{"unlimited":false,"slider":"5"},"afterAuto":{"unlimited":false,"slider":"5"},"afterManual":{"unlimited":false,"slider":"5"},"afterUncheck":{"unlimited":false,"slider":"5"},"saved":{"maxAutoHops":"-","mode":"-"}}}
+
+# 与 D200 对比：Q2–Q8/Q10/Q12/Q13/Q15–Q17 一致;Q1 由第 4 跳 max-hops 变为全自动;Q11 未设跳数的群打开即勾不限;Q9/Q14 只差时间戳与排序
+
+# mutations vs d199/d186/d185/d182/d174/d175/d183/d176; PROBE-DIFF 中 Q9/Q14 为时钟/排序噪声
+n01-migrate-off KILLED
+n02-migrate-no-write KILLED
+n03-update-no-version KILLED
+n05-update-forget-existing-version SURVIVED
+n06-default-3 KILLED
+n07-modal-initial-3 KILLED
+n08-modal-prev-3 KILLED
+n09-migrate-ignores-version KILLED
+n10-badge-default-3 SURVIVED
+n11-modal-state-false SURVIVED
+m09-risk-off SURVIVED
+m15-walk-12 SURVIVED
+m25-eq-mode-off SURVIVED
+n04-sanitize-drop-version KILLED(修正匹配后重跑)
+n05/n10/n11 探针也无差异，判为等价：更新时整条记录先展开旧值、徽标默认值被决策值覆盖、弹窗打开时重设勾选
+m09/m15/m25 为 D200 遗留存活，本轮未补
+
+# 全量(不含探针):
+ Test Files  186 passed (186)
+      Tests  1782 passed (1782)
+build / typecheck:client / check:client-style / check:compatibility 均 exit 0;run.ts 0 行差异
+S5 用的是用户本机注册表的只读副本(拷到临时目录，用完即删),原文件未动

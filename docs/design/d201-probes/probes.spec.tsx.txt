@@ -1,0 +1,823 @@
+// @vitest-environment jsdom
+/**
+ * D182 (2.3.2) · Unconditional Auto-Handoff, Target-Busy D168 Queuing, Stuck-Turn Detection & Single-Priority Group Badge:
+ *
+ * Covers every 2.3.2 contract & mutation guard end-to-end:
+ * 1. Unconditional auto-handoff (D174 revision) + `autoReason` persistence &「为什么问你」UI + legacy 2.2.x zero-migration load.
+ * 2. Target-busy policy handoff queuing onto D168 queue (delayed task transfer on delivery, cancel -> `cancelled`, UI hides Edit & skips backup, real errors still fall back).
+ * 3. Stuck-turn detection (`stuckTurnMs` silence window, activity refresh prevents false positive, Stop kills hung turn, UI running card + member strip + left-rail Red, `chatEqual` reactivity, `listChats` `busy !== true` guardrail).
+ * 4. Left-rail group row single-priority badge (Red > Amber > Blue > Green).
+ *
+ * @module dsh-acp-resume/tests/d182-unconditional-auto-handoff.spec
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ReactNode } from 'react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
+  Button: ({ children, variant: _v, size: _s, icon, ...rest }: Record<string, unknown> & { children?: ReactNode; icon?: ReactNode }) =>
+    <button type="button" {...rest}>{icon}{children}</button>,
+  CodeBlock: ({ code, lang }: { code: string; lang?: string }) => <pre data-code-block={lang ?? ''}>{code}</pre>,
+  CommandText: ({ text }: { text: string }) => <code data-command-text="">{text}</code>,
+  DEFAULT_DIFF_MAX_LINES: 16,
+  DEFAULT_TERMINAL_MAX_LINES: 16,
+  DiffBlock: ({ diffs }: { diffs: readonly { path: string }[] }) => <div data-diff-block="">{diffs.map(d => d.path).join(',')}</div>,
+  DisclosureRow: ({ icon, title, titleClassName, open, collapsedContent, onToggle, children }: {
+    icon?: ReactNode; title: string; titleClassName?: string; open: boolean; collapsedContent?: ReactNode; onToggle?: () => void; children?: ReactNode
+  }) => (
+    <div data-disclosure="" data-open={open ? '' : undefined}>
+      <button type="button" data-disclosure-toggle="" onClick={onToggle}>{icon}<span data-disclosure-title="" className={titleClassName}>{title}</span>{collapsedContent}</button>
+      {open ? children : null}
+    </div>
+  ),
+  FileTypeIcon: ({ path }: { path: string }) => <span data-file-icon={path} />,
+  IconApiOutlineRegular: () => <svg data-icon="api" aria-hidden="true" />,
+  IconArchiveOutlineRegular: () => <svg data-icon="archive" aria-hidden="true" />,
+  IconBrowseOutlineRegular: () => <svg data-icon="browse" aria-hidden="true" />,
+  IconCheckOutlineRegular: () => <svg data-icon="check" aria-hidden="true" />,
+  IconChevronDownOutlineRegular: () => <svg data-icon="chevron-down" aria-hidden="true" />,
+  IconChevronUpOutlineRegular: () => <svg data-icon="chevron-up" aria-hidden="true" />,
+  IconCloseOutlineRegular: () => <svg data-icon="close" aria-hidden="true" />,
+  IconCopyOutlineRegular: () => <svg data-icon="copy" aria-hidden="true" />,
+  IconEditOutlineRegular: () => <svg data-icon="edit" aria-hidden="true" />,
+  IconEllipsisOutlineRegular: () => <svg data-icon="ellipsis" aria-hidden="true" />,
+  IconGlobeOutlineRegular: () => <svg data-icon="globe" aria-hidden="true" />,
+  IconLayersOutlineRegular: () => <svg data-icon="layers" aria-hidden="true" />,
+  IconPlusOutlineRegular: () => <svg data-icon="plus" aria-hidden="true" />,
+  IconRefreshOutlineRegular: () => <svg data-icon="refresh" aria-hidden="true" />,
+  IconSearchOutlineRegular: () => <svg data-icon="search" aria-hidden="true" />,
+  IconSettingsOutlineRegular: () => <svg data-icon="settings" aria-hidden="true" />,
+  IconSlidersTwoOutlineRegular: () => <svg data-icon="sliders" aria-hidden="true" />,
+  IconSparkleRegular: () => <svg data-icon="sparkle" aria-hidden="true" />,
+  IconStopFillRegular: () => <svg data-icon="stop" aria-hidden="true" />,
+  IconThinkOutlineRegular: () => <svg data-icon="think" aria-hidden="true" />,
+  IconWarningOutlineRegular: () => <svg data-icon="warning" aria-hidden="true" />,
+  ImageLightbox: () => null,
+  Input: ({ icon: _i, ...rest }: Record<string, unknown> & { icon?: ReactNode }) => <span><input {...rest} /></span>,
+  JsonTree: ({ data }: { data: unknown }) => <pre data-json-tree="">{JSON.stringify(data)}</pre>,
+  MarkdownText: ({ text }: { text: string }) => <div data-md="">{text}</div>,
+  Menu: ({ open, anchor, children }: { open?: boolean; anchor?: ReactNode; children?: ReactNode }) => (
+    <div data-menu="">{anchor}{open ? <div role="menu">{children}</div> : null}</div>
+  ),
+  MenuItemButton: ({ children, disabled, onSelect, current: _c, disabledReason: _dr, ...rest }: {
+    children?: ReactNode; disabled?: boolean; onSelect?: () => void; current?: boolean; disabledReason?: string
+  } & Record<string, unknown>) => (
+    <button type="button" role="menuitem" disabled={disabled} onClick={() => { if (!disabled) onSelect?.() }} {...rest}>{children}</button>
+  ),
+  MenuSurface: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  Modal: ({ open, title, children, footer }: { open: boolean; title: string; children?: ReactNode; footer?: ReactNode }) =>
+    open ? <div role="dialog" aria-label={title}><h2>{title}</h2>{children}{footer}</div> : null,
+  Pill: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span {...rest}>{children}</span>,
+  StateDot: ({ state }: { state?: string }) => <span data-state-dot={state ?? ''} />,
+  Switch: ({ checked, onChange, label }: { checked: boolean; onChange: (n: boolean) => void; label: string }) =>
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} />,
+  Tag: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <span data-tag="" {...rest}>{children}</span>,
+  TerminalBlock: ({ content }: { content: string }) => <pre>{content}</pre>,
+  TextShimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  extractMarkdownPlainText: (text: string) => text,
+  languageForPath: () => 'text',
+  useClipboardCopy: () => ({ copied: false, onCopy: () => {} }),
+}))
+
+import { AcpSessionPool, DEFAULT_STUCK_TURN_MS } from '../src/pool.ts'
+import { MainContextBridge } from '../src/main-context-bridge.ts'
+import type { GroupSystemNotice } from '../src/bot-group-store.ts'
+import type { TurnEvent } from '../src/turn-events.ts'
+import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
+import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
+import { MainMonitor } from '../src/client/MainMonitor.tsx'
+import { chatEqual } from '../src/client/snapshot-equal.ts'
+import { zh, type PanelCopyKey, type PanelTranslate } from '../src/client/locales.ts'
+import type {
+  DetailSnapshot,
+  DetailSource,
+  GroupDomainSnapshot,
+  GroupDomainSourceFace,
+  GroupRoomSnapshot,
+  GroupRoomSourceFace,
+  PanelBotProfile,
+  PanelChat,
+  PanelGroupHandoff,
+  PanelGroupHandoffPolicy,
+  PanelGroupRecord,
+  WorkbenchStateSourceFace,
+} from '../src/client/face.ts'
+
+const temps: string[] = []
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  temps.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  cleanup()
+  localStorage.clear()
+  while (temps.length > 0) {
+    rmSync(temps.pop()!, { recursive: true, force: true })
+  }
+})
+
+const t: PanelTranslate = (key: PanelCopyKey, params?: Readonly<Record<string, string | number>>) => {
+  let out = zh[key] as string
+  if (params !== undefined) {
+    for (const [k, v] of Object.entries(params)) {
+      out = out.replaceAll(`{${k}}`, String(v))
+    }
+  }
+  return out
+}
+
+async function mcpCall(
+  url: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ readonly isError: boolean; readonly text: string }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  })
+  const json = await res.json() as {
+    result?: { isError?: boolean; content?: readonly { type: string; text?: string }[] }
+    error?: { code?: number; message?: string }
+  }
+  if (json.error !== undefined) {
+    return { isError: true, text: String(json.error.message ?? 'jsonrpc error') }
+  }
+  return {
+    isError: json.result?.isError === true,
+    text: json.result?.content?.[0]?.text ?? '',
+  }
+}
+
+async function flushAsync(ms = 60): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, ms))
+}
+
+interface MockPromptContext {
+  readonly signal: AbortSignal
+  readonly emitEvent: (event: TurnEvent) => void
+  readonly emitText: (text: string) => void
+}
+
+function makePoolWithBridge(
+  dir: string,
+  onPrompt: (
+    sessionId: string,
+    promptBlocks: readonly Record<string, unknown>[],
+    ctx: MockPromptContext,
+  ) => Promise<{ readonly output: string; readonly stopReason: 'completed' | 'aborted' | 'error' }> | { readonly output: string; readonly stopReason: 'completed' | 'aborted' | 'error' },
+  opts?: { readonly stuckTurnMs?: number; readonly registryPath?: string },
+) {
+  let nextRemote = 0
+  const wakesBySession = new Map<string, number>()
+  const disposedSessions: string[] = []
+
+  const bridge = new MainContextBridge({
+    readSessionEvents: async () => [],
+  })
+  const pool = new AcpSessionPool({
+    specBase: {
+      command: 'fake-cli',
+      args: ['acp'],
+      permission: 'allow',
+      spawn: () => { throw new Error('unused') },
+    },
+    registryPath: opts?.registryPath ?? join(dir, 'registry.json'),
+    idleTimeoutMs: 60_000,
+    ...(opts?.stuckTurnMs === undefined ? {} : { stuckTurnMs: opts.stuckTurnMs }),
+    mainContextBridge: bridge,
+  })
+  vi.spyOn(pool as unknown as { connect: (...args: unknown[]) => Promise<unknown> }, 'connect').mockImplementation(
+    async (_backend: unknown, _cwd: unknown, open: unknown) => {
+      const o = open as { mode: string; sessionId?: string }
+      const sid = o.mode === 'load' && o.sessionId ? o.sessionId : `rem-${++nextRemote}`
+      let cancelActive: (() => void) | undefined
+      return {
+        id: `conn-${sid}`,
+        remoteSessionId: sid,
+        processSettled: false,
+        processDone: new Promise(() => {}),
+        prompt: async (
+          input: string | readonly Record<string, unknown>[],
+          signal: AbortSignal,
+          textSink?: { receiveText?(text: string): void },
+          _perm?: unknown,
+          eventSink?: { receiveEvent?(event: TurnEvent): void },
+        ) => {
+          const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+          wakesBySession.set(sid, (wakesBySession.get(sid) ?? 0) + 1)
+          const ac = new AbortController()
+          const onOuterAbort = () => { ac.abort() }
+          if (signal.aborted) ac.abort()
+          else signal.addEventListener('abort', onOuterAbort, { once: true })
+          cancelActive = () => { ac.abort() }
+          try {
+            const r = await onPrompt(sid, blocks, {
+              signal: ac.signal,
+              emitEvent: ev => { eventSink?.receiveEvent?.(ev) },
+              emitText: txt => { textSink?.receiveText?.(txt) },
+            })
+            return {
+              output: r.output ? [{ type: 'text', text: r.output }] : [],
+              stopReason: r.stopReason,
+            }
+          } finally {
+            signal.removeEventListener('abort', onOuterAbort)
+            cancelActive = undefined
+          }
+        },
+        steer: async () => ({ queued: true }),
+        cancel: async () => { cancelActive?.() },
+        notifyCancel: () => { cancelActive?.() },
+        dispose: async () => {
+          cancelActive?.()
+          disposedSessions.push(sid)
+        },
+      }
+    },
+  )
+  return { pool, bridge, wakesBySession, disposedSessions }
+}
+
+function makeDomainSource(handoffs: readonly PanelGroupHandoff[]): GroupDomainSourceFace {
+  const snap: GroupDomainSnapshot = {
+    status: 'ready',
+    tasksRevision: 1,
+    tasks: [],
+    deletedTasks: [],
+    boards: [],
+    handoffs,
+  }
+  return {
+    subscribe: () => () => {},
+    getSnapshot: () => snap,
+    refresh: async () => {},
+  }
+}
+
+function makeDetailSource(chat: PanelChat): DetailSource {
+  const snap: DetailSnapshot = { status: 'ready', chat, entries: [], total: 0, fetchedAt: 1_000 }
+  return {
+    subscribe: () => () => {},
+    getSnapshot: () => snap,
+    refresh: async () => {},
+    loadMore: async () => {},
+    loadEntry: async () => ({ kind: 'turn', seq: 1, message: '', output: '' }),
+  }
+}
+
+import { appendFileSync, writeFileSync as wfs } from 'node:fs'
+const out = (s: string) => appendFileSync('/tmp/d201/probe.txt', s + '\n')
+type Ret = { output: string; stopReason: 'completed' | 'aborted' | 'error' }
+type Ctx = { name: string; run: number; propose: (target: string, extra?: Record<string, unknown>) => Promise<string> }
+async function world(dir: string, names: readonly string[], pairs: readonly (readonly [string, string])[], maxAutoHops: number | null = 2, registryPath?: string, groupMaxAutoHops?: number) {
+  const beh = new Map<string, (c: Ctx) => Promise<Ret>>()
+  const runs = new Map<string, number>()
+  const nameBySid = new Map<string, string>()
+  const chatByName = new Map<string, string>()
+  const prompts = new Map<string, string[]>()
+  let bridgeRef: MainContextBridge | undefined
+  const h = makePoolWithBridge(dir, async (sid, blocks) => {
+    const name = nameBySid.get(sid) ?? sid
+    const run = (runs.get(name) ?? 0) + 1; runs.set(name, run)
+    prompts.set(name, [...(prompts.get(name) ?? []), blocks.map(b => typeof b['text'] === 'string' ? b['text'] as string : JSON.stringify(b)).join('\n')])
+    const f = beh.get(name)
+    const propose = async (target: string, extra: Record<string, unknown> = {}) => {
+      const g = await bridgeRef!.issueGroup(chatByName.get(name)!)
+      return (await mcpCall(g.url, g.token, 'propose_handoff', { target, summary: `${name}→${target}#${run}`, context: `${name} 第${run}轮完成`, ...extra })).text.slice(0, 80)
+    }
+    return f === undefined ? { output: `${name}${run}`, stopReason: 'completed' } : f({ name, run, propose })
+  }, registryPath === undefined ? undefined : { registryPath })
+  bridgeRef = h.bridge
+  const { pool } = h
+  const botByName = new Map<string, string>()
+  for (const n of names) {
+    const bot = pool.createBot({ name: n, defaultCwd: dir })
+    const st = await pool.startBotChat(bot.id)
+    botByName.set(n, bot.id); chatByName.set(n, st.chatId); nameBySid.set(st.remoteSessionId, n)
+  }
+  const g = pool.createGroup({ name: 'G', defaultCwd: dir, hostChatId: chatByName.get(names[0]!)!, members: names.map(n => ({ chatId: chatByName.get(n)! })) })
+  if (pairs.length > 0) pool.updateGroup(g.id, { handoffPolicies: pairs.map(([f, t]) => ({ id: `p-${f}-${t}`, fromBotId: botByName.get(f)!, toBotId: botByName.get(t)!, mode: 'auto-when-viewing' as const, ...(maxAutoHops === null ? {} : { maxAutoHops }), enabled: true })), ...(groupMaxAutoHops === undefined ? {} : { maxAutoHops: groupMaxAutoHops }) })
+  const nameOfChat = (id: string) => [...chatByName.entries()].find(([, c]) => c === id)?.[0] ?? id
+  const hos = () => pool.getGroupDomain(g.id).handoffs.map(x => ({ id: x.handoffId, edge: `${nameOfChat(x.fromChatId)}→${nameOfChat(x.targetChatId)}`, state: x.state, why: x.autoReason ?? null, hop: x.hopCount ?? null, task: x.taskId ?? null }))
+  const approvals = () => pool.readGroupPosts(g.id).filter((e): e is GroupSystemNotice => e.kind === 'system' && e.event === 'handoff-approved' && e.handoff !== undefined)
+    .map(e => `${nameOfChat(e.handoff!.fromChatId ?? '')}→${nameOfChat(e.handoff!.targetChatId)}:${e.handoff!.by}${e.handoff!.hops ?? ''}`)
+  const pending = (edge: string) => hos().find(x => x.edge === edge && x.state === 'pending')
+  const settle = async (ms = 300) => { const end = Date.now() + ms; while (Date.now() < end) { await flushAsync(25); if ([...chatByName.values()].every(c => pool.chatInfo(c)?.inFlight === undefined)) { await flushAsync(40); if ([...chatByName.values()].every(c => pool.chatInfo(c)?.inFlight === undefined)) return } } }
+  const approve = async (edge: string) => { const p = pending(edge); if (p === undefined) return `NO-PENDING ${edge}`; const r = pool.approveGroupHandoff({ groupId: g.id, targetChatId: chatByName.get(edge.split('→')[1]!)!, handoffId: p.id }); await r.wake; await settle(); return 'ok' }
+  const post = async (text: string) => { await Promise.all(pool.postToGroupRoom(g.id, text).wakes); await settle() }
+  return { ...h, beh, runs, prompts, chatByName, botByName, g, hos, approvals, pending, settle, approve, post, nameOfChat }
+}
+const task = async (W: Awaited<ReturnType<typeof world>>, owner: string, title: string) => {
+  const gr = await W.bridge.issueGroup(W.chatByName.get(owner)!)
+  await mcpCall(gr.url, gr.token, 'create_task', { title, status: 'doing', assignee: W.chatByName.get(owner)! })
+  return W.pool.getGroupDomain(W.g.id).tasks.find(t => t.title === title)!.id
+}
+
+
+import { GroupSettingsModal } from '../src/client/WorkbenchModals.tsx'
+type W_ = Awaited<ReturnType<typeof world>>
+const loopBeh = (W: W_, seq: Record<string, readonly string[]>, extra: Record<string, unknown> = {}) => {
+  for (const [n, targets] of Object.entries(seq)) W.beh.set(n, async c => { const tgt = targets[c.run - 1]; if (tgt !== undefined) await c.propose(tgt, extra); return { output: n, stopReason: 'completed' } })
+}
+const edges = (W: W_) => W.hos().map(h => `${h.edge}:${h.state === 'approved' ? 'auto' : `ASK(${h.why})`}`)
+const compact = (es: readonly string[]) => { const autos = es.filter(e => e.endsWith(':auto')).length; const asks = es.filter(e => !e.endsWith(':auto')); return { autos, asks } }
+type Pol = readonly [string, string, 'auto-when-viewing' | 'require-approval']
+async function world2(prefix: string, names: readonly string[], pols: readonly Pol[], patch: { handoffDefaultMode?: 'manual' | 'auto'; maxAutoHops?: number; legacyPairHops?: number } = {}, registryPath?: string) {
+  const dir = makeTempDir(prefix)
+  const W = await world(dir, names, [], null, registryPath ?? `${dir}/reg.json`)
+  const id = (n: string) => n === '*' ? '*' : W.botByName.get(n)!
+  W.pool.updateGroup(W.g.id, {
+    ...(patch.handoffDefaultMode === undefined ? {} : { handoffDefaultMode: patch.handoffDefaultMode }),
+    ...(patch.maxAutoHops === undefined ? {} : { maxAutoHops: patch.maxAutoHops }),
+    ...(pols.length === 0 ? {} : { handoffPolicies: pols.map(([f, t, m]) => ({ id: `p-${f === '*' ? 'any' : f}-${t}-${m}`, fromBotId: id(f), toBotId: id(t), mode: m, ...(patch.legacyPairHops === undefined || m === 'require-approval' ? {} : { maxAutoHops: patch.legacyPairHops }), enabled: true })) }),
+  } as never)
+  return { W, dir }
+}
+const memberChats = (W: W_) => [...W.chatByName].map(([n, c]) => ({ chatId: c, botId: W.botByName.get(n), label: n, displayName: n, cwd: '/tmp', direct: true, active: true, lastActive: 1 }))
+const done = async (W: W_) => { await W.pool.disposeAll(); await W.bridge.dispose() }
+
+describe('rv199', () => {
+  it('Q1 legacy manual group shaped like「dsh 插件开发」: 3 auto pairs stored at 2, group cap unset', async () => {
+    const { W } = await world2('rv199-q1-', ['设计', '复验', '发布'], [['设计', '复验', 'auto-when-viewing'], ['复验', '发布', 'auto-when-viewing'], ['发布', '设计', 'auto-when-viewing']], { legacyPairHops: 2 })
+    try {
+      loopBeh(W, { 设计: ['复验', '复验'], 复验: ['发布', '发布'], 发布: ['设计', '设计'] })
+      await W.post('@设计 开始')
+      const g = W.pool.getGroup(W.g.id)!
+      out('Q1 ' + JSON.stringify({ mode: g.handoffDefaultMode ?? null, cap: g.maxAutoHops ?? null, edges: edges(W) }))
+    } finally { await done(W) }
+  }, 30_000)
+
+  it('Q2 auto mode, no rules: 8-bot pipeline + 2-bot ping-pong + 3-node ring', async () => {
+    const res: Record<string, unknown> = {}
+    {
+      const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+      const { W } = await world2('rv199-q2a-', names, [], { handoffDefaultMode: 'auto' })
+      try { loopBeh(W, Object.fromEntries(names.slice(0, -1).map((n, i) => [n, [names[i + 1]!]]))); await W.post('@A 开始'); res['pipeline'] = edges(W) } finally { await done(W) }
+    }
+    {
+      const { W } = await world2('rv199-q2b-', ['A', 'B'], [], { handoffDefaultMode: 'auto' })
+      try { loopBeh(W, { A: Array(8).fill('B'), B: Array(8).fill('A') }); await W.post('@A 开始'); const e = edges(W); res['pingpong'] = { ...compact(e), seq: e.join(' ') }; res['pingpongCard'] = (await cardOf(W, ['A', 'B'])) } finally { await done(W) }
+    }
+    {
+      const { W } = await world2('rv199-q2c-', ['A', 'B', 'C'], [], { handoffDefaultMode: 'auto' })
+      try { loopBeh(W, { A: Array(6).fill('B'), B: Array(6).fill('C'), C: Array(6).fill('A') }); await W.post('@A 开始'); res['ring'] = compact(edges(W)) } finally { await done(W) }
+    }
+    out('Q2 ' + JSON.stringify(res))
+  }, 60_000)
+
+  it('Q3 auto mode gates: * → C require-approval; exact A → C auto overrides; exact B → A require-approval', async () => {
+    const { W } = await world2('rv199-q3-', ['A', 'B', 'C', 'D'], [['*', 'C', 'require-approval'], ['A', 'C', 'auto-when-viewing'], ['B', 'A', 'require-approval']], { handoffDefaultMode: 'auto' })
+    try {
+      W.beh.set('A', async c => { if (c.run === 1) { await c.propose('C') } return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { if (c.run === 1) { await c.propose('C'); await c.propose('A') } return { output: 'B', stopReason: 'completed' } })
+      W.beh.set('D', async c => { if (c.run === 1) { await c.propose('C'); await c.propose('B') } return { output: 'D', stopReason: 'completed' } })
+      await W.post('@A 一 @B 二 @D 三')
+      out('Q3 ' + JSON.stringify({ edges: edges(W).sort(), cardForBtoC: (await cardOf(W, ['A', 'B', 'C', 'D'], h => h.state === 'pending' && W.pool.getGroupDomain(W.g.id).handoffs.find(x => x.handoffId === h.handoffId)?.summary?.startsWith('B→C') === true)).card }))
+    } finally { await done(W) }
+  }, 30_000)
+
+  it('Q4 manual mode + wildcard * → C auto (accepted by host?)', async () => {
+    let err: string | null = null
+    let r: unknown = null
+    try {
+      const { W } = await world2('rv199-q4-', ['A', 'B', 'C'], [['*', 'C', 'auto-when-viewing']], {})
+      try {
+        loopBeh(W, { A: ['C'], B: ['C'] })
+        await W.post('@A 一 @B 二')
+        r = { stored: W.pool.getGroup(W.g.id)!.handoffPolicies?.map(p => `${p.fromBotId === '*' ? '*' : 'bot'}→C:${p.mode}`), edges: edges(W).sort() }
+      } finally { await done(W) }
+    } catch (e) { err = String(e).slice(0, 120) }
+    out('Q4 ' + JSON.stringify({ r, err }))
+  }, 30_000)
+
+  it('Q5 auto mode floor: risk words and prose @mention still ask', async () => {
+    const { W } = await world2('rv199-q5-', ['A', 'B', 'C'], [], { handoffDefaultMode: 'auto' })
+    try {
+      W.beh.set('A', async c => { if (c.run === 1) await c.propose('B', { summary: '执行 rm -rf /tmp/x 清理', context: '清理' }); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('C', async c => ({ output: c.run === 1 ? '@B 请你接手后续工作' : 'C', stopReason: 'completed' }))
+      await W.post('@A 一 @C 二')
+      out('Q5 ' + JSON.stringify({ edges: edges(W).sort(), origins: W.pool.getGroupDomain(W.g.id).handoffs.map(h => `${W.nameOfChat(h.fromChatId)}:${h.origin}:${h.riskFlag === true}`).sort() }))
+    } finally { await done(W) }
+  }, 30_000)
+
+  it('Q6 manual mode with maxAutoHops 0 (unlimited): 8-bot pipeline + hop badge text', async () => {
+    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+    const { W } = await world2('rv199-q6-', names, names.slice(0, -1).map((n, i) => [n, names[i + 1]!, 'auto-when-viewing'] as const), { maxAutoHops: 0 })
+    try {
+      loopBeh(W, Object.fromEntries(names.slice(0, -1).map((n, i) => [n, [names[i + 1]!]])))
+      await W.post('@A 开始')
+      const sys = W.pool.readGroupPosts(W.g.id).filter(e => e.kind === 'system' && (e as GroupSystemNotice).event === 'handoff-approved').map(e => ((e as unknown as { text?: string }).text ?? '').replace(/：.*$/, '')).slice(-2)
+      out('Q6 ' + JSON.stringify({ edges: compact(edges(W)), lastBadges: sys }))
+    } finally { await done(W) }
+  }, 60_000)
+
+  it('Q7 validation of hops / mode / wildcard targets', async () => {
+    const { W } = await world2('rv199-q7-', ['A', 'B', 'C'], [], {})
+    const id = (n: string) => n === '*' ? '*' : W.botByName.get(n)!
+    const tryU = (p: Record<string, unknown>) => { try { W.pool.updateGroup(W.g.id, p as never); const g = W.pool.getGroup(W.g.id)!; return `OK cap=${g.maxAutoHops ?? '-'} mode=${g.handoffDefaultMode ?? '-'}` } catch (e) { return 'ERR ' + String((e as Error).message).slice(13, 70) } }
+    try {
+      const r: Record<string, string> = {}
+      for (const v of [0, 1, 20, 21, -1, 2.5, 7]) r[`hops ${v}`] = tryU({ maxAutoHops: v })
+      r['hops "0"'] = tryU({ maxAutoHops: '0' })
+      r['mode x'] = tryU({ handoffDefaultMode: 'x' })
+      r['mode auto'] = tryU({ handoffDefaultMode: 'auto' })
+      r['to *'] = tryU({ handoffPolicies: [{ id: 'a', fromBotId: id('A'), toBotId: '*', mode: 'require-approval', enabled: true }] })
+      r['* to *'] = tryU({ handoffPolicies: [{ id: 'a', fromBotId: '*', toBotId: '*', mode: 'require-approval', enabled: true }] })
+      r['* to nonmember'] = tryU({ handoffPolicies: [{ id: 'a', fromBotId: '*', toBotId: 'bot-zzzz', mode: 'require-approval', enabled: true }] })
+      r['** to B'] = tryU({ handoffPolicies: [{ id: 'a', fromBotId: '**', toBotId: id('B'), mode: 'require-approval', enabled: true }] })
+      r['* to B ok'] = tryU({ handoffPolicies: [{ id: 'a', fromBotId: '*', toBotId: id('B'), mode: 'require-approval', enabled: true }] })
+      out('Q7 ' + JSON.stringify(r))
+    } finally { await done(W) }
+  }, 30_000)
+
+  it('Q8 restart keeps mode / unlimited / wildcard; forged registry values are sanitized', async () => {
+    const dir = makeTempDir('rv199-q8-')
+    const reg = `${dir}/reg.json`
+    const W = await world(dir, ['A', 'B', 'C'], [], null, reg)
+    W.pool.updateGroup(W.g.id, { handoffDefaultMode: 'auto', maxAutoHops: 0, handoffPolicies: [{ id: 'g1', fromBotId: '*', toBotId: W.botByName.get('C')!, mode: 'require-approval', enabled: true }] } as never)
+    await done(W)
+    const h = makePoolWithBridge(dir, async () => ({ output: 'ok', stopReason: 'completed' }), { registryPath: reg })
+    const g = h.pool.getGroup(W.g.id)!
+    const after = { mode: g.handoffDefaultMode ?? null, cap: g.maxAutoHops ?? null, pols: g.handoffPolicies?.map(p => `${p.fromBotId}→C:${p.mode}`) }
+    await h.pool.disposeAll(); await h.bridge.dispose()
+    const raw = JSON.parse(readFileSync(reg, 'utf8'))
+    const forged: Record<string, unknown> = {}
+    const cases: Record<string, Record<string, unknown>> = { 'mode AUTO': { handoffDefaultMode: 'AUTO' }, 'cap 21': { maxAutoHops: 21 }, 'cap -1': { maxAutoHops: -1 }, 'cap 0': { maxAutoHops: 0 } }
+    for (const [k, patch] of Object.entries(cases)) {
+      const d2 = makeTempDir('rv199-q8b-')
+      const r2 = JSON.parse(JSON.stringify(raw))
+      const grp = Array.isArray(r2.groups) ? r2.groups[0] : Object.values(r2.groups)[0]
+      Object.assign(grp as object, patch)
+      writeFileSync(`${d2}/reg.json`, JSON.stringify(r2))
+      const h2 = makePoolWithBridge(d2, async () => ({ output: 'ok', stopReason: 'completed' }), { registryPath: `${d2}/reg.json` })
+      const g2 = h2.pool.getGroup(W.g.id)
+      forged[k] = g2 === undefined ? 'GROUP-DROPPED' : `mode=${g2.handoffDefaultMode ?? '-'} cap=${g2.maxAutoHops ?? '-'}`
+      await h2.pool.disposeAll(); await h2.bridge.dispose()
+    }
+    out('Q8 ' + JSON.stringify({ after, forged }))
+  }, 30_000)
+
+  it('Q9 right panel「设为需审批」locks only that pair; 关闭免批 on an explicit rule in auto mode', async () => {
+    const { W } = await world2('rv199-q9-', ['A', 'B', 'C'], [['A', 'C', 'auto-when-viewing']], { handoffDefaultMode: 'auto' })
+    try {
+      loopBeh(W, { A: ['B', 'C'], B: ['C'] })
+      await W.post('@A 开始')
+      const r1 = edges(W)
+      const attention = (W.pool as unknown as { projectGroupAttentionNotices: (id: string) => readonly { id: string; kind: string; policyId?: string; fromBotId?: string; toBotId?: string; authorName: string }[] }).projectGroupAttentionNotices(W.g.id).filter(n => n.kind === 'auto-handoff')
+      const dom = W.pool.getGroupDomain(W.g.id)
+      const upd = vi.fn(async (_p: unknown) => {})
+      const src0 = makeDomainSource(dom.handoffs as never); const snap0 = { ...src0.getSnapshot(), attentionNotices: attention }
+      const view = render(<SharedDomainPanel domain={{ ...src0, getSnapshot: () => snap0 } as never} wide groupDefaultMode="auto"
+        handoffMembers={['A', 'B', 'C'].map(n => ({ chatId: W.chatByName.get(n)!, name: n, busy: false }))} groupPolicies={W.pool.getGroup(W.g.id)!.handoffPolicies as never}
+        memberBotIdByChatId={new Map([...W.chatByName].map(([n, c]) => [c, W.botByName.get(n)!]))} onApprovePendingHandoff={async () => {}} onUpdateGroupPolicies={upd as never} t={t} />)
+      const buttons = [...view.container.querySelectorAll('[data-attention-notice]')].map(el => ({ lead: el.textContent?.slice(0, 30), lock: el.querySelector('[data-attention-lock-pair]') !== null, disable: el.querySelector('[data-attention-disable-policy]') !== null }))
+      const lockBtn = view.container.querySelector<HTMLButtonElement>('[data-attention-lock-pair]')
+      lockBtn?.click()
+      await flushAsync(30)
+      const lockPayload = upd.mock.calls[0]?.[0] as { fromBotId: string; toBotId: string; mode: string }[] | undefined
+      const disBtn = view.container.querySelector<HTMLButtonElement>('[data-attention-disable-policy]')
+      disBtn?.click()
+      await flushAsync(30)
+      const disablePayload = upd.mock.calls[1]?.[0] as { fromBotId: string; toBotId: string; mode: string }[] | undefined
+      view.unmount()
+      const nm = (bid: string) => bid === '*' ? '*' : [...W.botByName].find(([, b]) => b === bid)?.[0]
+      const show = (p?: { fromBotId: string; toBotId: string; mode: string }[]) => p?.map(x => `${nm(x.fromBotId)}→${nm(x.toBotId)}:${x.mode}`)
+      // apply lock payload, then rerun A→B and A→C
+      if (lockPayload !== undefined) W.pool.updateGroup(W.g.id, { handoffPolicies: lockPayload } as never)
+      const n0 = W.hos().length
+      W.beh.set('A', async c => { if (c.run === 2) { await c.propose('B'); await c.propose('C') } return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async () => ({ output: 'B', stopReason: 'completed' }))
+      await W.post('@A 再来')
+      const afterLock = edges(W).slice(n0)
+      // apply disable payload (from the original policy set + lock) and rerun A→C
+      if (disablePayload !== undefined) W.pool.updateGroup(W.g.id, { handoffPolicies: disablePayload } as never)
+      const n1 = W.hos().length
+      W.beh.set('A', async c => { if (c.run === 3) await c.propose('C'); return { output: 'A', stopReason: 'completed' } })
+      await W.post('@A 三')
+      out('Q9 ' + JSON.stringify({ r1, notices: buttons, lockPayload: show(lockPayload as never), afterLock, disablePayload: show(disablePayload as never), afterDisable: edges(W).slice(n1) }))
+    } finally { await done(W) }
+  }, 30_000)
+
+  it('Q10 loop fuse resets after human Allow and after a plain post', async () => {
+    const { W } = await world2('rv199-q10-', ['A', 'B'], [], { handoffDefaultMode: 'auto' })
+    try {
+      loopBeh(W, { A: Array(20).fill('B'), B: Array(20).fill('A') })
+      await W.post('@A 开始')
+      const r1 = compact(edges(W))
+      const pend = W.hos().find(h => h.state === 'pending')?.edge
+      await W.approve(pend!)
+      const e2 = edges(W)
+      const r2 = compact(e2.slice(r1.autos + r1.asks.length))
+      out('Q10 ' + JSON.stringify({ first: r1, pending: pend, afterAllow: r2 }))
+    } finally { await done(W) }
+  }, 60_000)
+
+  it('Q11 settings modal: legacy cap 6 → switch to 全放行; legacy unset → switch; auto mode add gate', async () => {
+    const res: Record<string, unknown> = {}
+    for (const [label, cap] of [['cap6', 6], ['unset', undefined]] as const) {
+      const { W } = await world2(`rv199-q11-${label}-`, ['A', 'B', 'C'], [['A', 'B', 'auto-when-viewing'], ['B', 'C', 'auto-when-viewing']], { ...(cap === undefined ? { legacyPairHops: 2 } : { maxAutoHops: cap, legacyPairHops: cap }) })
+      try {
+        const onUpdate = vi.fn(async (_id: string, _p: unknown) => {})
+        const view = render(<GroupSettingsModal open group={W.pool.projectGroup(W.pool.getGroup(W.g.id)!) as never} memberChats={memberChats(W) as never}
+          candidates={[]} onClose={() => {}} onUpdate={onUpdate as never} onDelete={async () => {}} onAddMember={async () => {}} onRemoveMember={async () => {}} t={t} />)
+        const q = (s: string) => view.container.querySelector<HTMLElement>(s)
+        const before = { unlimited: (q('[data-group-policy-unlimited]') as HTMLInputElement | null)?.checked ?? null, slider: (q('[data-group-policy-max-hops]') as HTMLInputElement | null)?.value ?? null }
+        await act(async () => { q('[data-group-policy-default-mode="auto"]')!.click() })
+        const afterSwitch = { unlimited: (q('[data-group-policy-unlimited]') as HTMLInputElement | null)?.checked ?? null, slider: (q('[data-group-policy-max-hops]') as HTMLInputElement | null)?.value ?? null, hint: q('[data-group-policy-section] p')?.textContent?.slice(0, 40), fromOptions: [...view.container.querySelectorAll('[data-group-policy-section] select')].map(s => [...(s as HTMLSelectElement).options].map(o => o.textContent)).slice(0, 1) }
+        // add gate * → C
+        const sels = view.container.querySelectorAll<HTMLSelectElement>('[data-group-policy-section] select')
+        if (sels.length >= 2) {
+          fireEvent.change(sels[0]!, { target: { value: '*' } })
+          fireEvent.change(sels[1]!, { target: { value: W.botByName.get('C')! } })
+          await act(async () => { q('[data-group-policy-add]')!.click() })
+        }
+        const rows = [...view.container.querySelectorAll('[data-group-policy-row]')].map(r => r.textContent)
+        const saveBtn = q('[data-group-settings-save]') as HTMLButtonElement | null
+        await act(async () => { saveBtn?.click() })
+        await flushAsync(20)
+        const payload = onUpdate.mock.calls[0]?.[1] as { handoffDefaultMode?: string; maxAutoHops?: number; handoffPolicies?: { fromBotId: string; mode: string; maxAutoHops?: number }[] } | undefined
+        res[label] = { before, afterSwitch, rows, payload: payload === undefined ? 'NO-SAVE' : { mode: payload.handoffDefaultMode, maxAutoHops: payload.maxAutoHops, pols: payload.handoffPolicies?.map(p => `${p.fromBotId === '*' ? '*' : 'bot'}:${p.mode}:${p.maxAutoHops ?? '-'}`) } }
+        view.unmount()
+      } finally { await done(W) }
+    }
+    out('Q11 ' + JSON.stringify(res))
+  }, 60_000)
+
+  it('Q12 long ring with unlimited hops: does the per-edge fuse still stop it? (22 bots, stop proposing after 100 hops)', async () => {
+    const N = 22
+    const names = Array.from({ length: N }, (_, i) => `R${i}`)
+    const { W } = await world2('rv199-q12-', names, [], { handoffDefaultMode: 'auto' })
+    try {
+      let total = 0
+      for (let i = 0; i < N; i++) {
+        const next = names[(i + 1) % N]!
+        W.beh.set(names[i]!, async c => { total += 1; if (total <= 100) await c.propose(next); return { output: names[i]!, stopReason: 'completed' } })
+      }
+      await W.post('@R0 开始')
+      const deadline = Date.now() + 90_000
+      let prev = -1
+      while (Date.now() < deadline) { await flushAsync(400); const n = W.hos().length; if (n === prev && [...W.chatByName.values()].every(c => W.pool.chatInfo(c)?.inFlight === undefined)) break; prev = n }
+      out('Q12 ' + JSON.stringify({ turns: total, ...compact(edges(W)) }))
+    } finally { await done(W) }
+  }, 120_000)
+})
+
+const cardOf = async (W: W_, names: readonly string[], pick?: (h: { handoffId: string; state: string }) => boolean) => {
+  const hs = W.pool.getGroupDomain(W.g.id).handoffs
+  const p = hs.find(h => (pick ?? (x => x.state === 'pending'))(h))
+  if (p === undefined) return { card: null, path: null }
+  const view = render(<SharedDomainPanel domain={makeDomainSource(hs as never)} wide handoffMembers={names.map(n => ({ chatId: W.chatByName.get(n)!, name: n, busy: false }))}
+    groupPolicies={(W.pool.getGroup(W.g.id)!.handoffPolicies ?? []) as never} memberBotIdByChatId={new Map([...W.chatByName].map(([n, c]) => [c, W.botByName.get(n)!]))} onApprovePendingHandoff={async () => {}} onUpdateGroupPolicies={async () => {}} t={t} />)
+  const card = view.container.querySelector(`[data-decision-auto-reason-id="${p.handoffId}"]`)?.textContent ?? null
+  view.unmount()
+  return { card, path: (p as unknown as { autoLoopPath?: string[] }).autoLoopPath ?? null }
+}
+
+describe('rv199b', () => {
+  it('Q13 hop badge in system trace: unlimited vs finite', async () => {
+    const res: Record<string, unknown> = {}
+    for (const [label, patch] of [['auto-unlimited', { handoffDefaultMode: 'auto' as const }], ['manual-cap5', { maxAutoHops: 5 }]] as const) {
+      const { W } = await world2(`rv199-q13-${label}-`, ['A', 'B', 'C'], label === 'manual-cap5' ? [['A', 'B', 'auto-when-viewing'], ['B', 'C', 'auto-when-viewing']] : [], patch)
+      try {
+        loopBeh(W, { A: ['B'], B: ['C'] })
+        await W.post('@A 开始')
+        res[label] = W.pool.readGroupPosts(W.g.id).filter(e => e.kind === 'system' && (e as GroupSystemNotice).event === 'handoff-approved').map(e => String((e as unknown as { summary?: string }).summary ?? '').replace(/：[^：]*$/, ''))
+      } finally { await done(W) }
+    }
+    out('Q13 ' + JSON.stringify(res))
+  }, 30_000)
+
+  it('Q14 why-cards: wildcard gate, 3-repeat fuse, risk', async () => {
+    const { W } = await world2('rv199-q14-', ['A', 'B', 'C'], [['*', 'C', 'require-approval']], { handoffDefaultMode: 'auto' })
+    try {
+      W.beh.set('A', async c => { if (c.run === 1) await c.propose('C'); return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { if (c.run === 1) await c.propose('A', { summary: '请执行 git push --force', context: 'x' }); return { output: 'B', stopReason: 'completed' } })
+      await W.post('@A 一 @B 二')
+      const hs = W.pool.getGroupDomain(W.g.id).handoffs.filter(h => h.state === 'pending')
+      const view = render(<SharedDomainPanel domain={makeDomainSource(W.pool.getGroupDomain(W.g.id).handoffs as never)} wide groupDefaultMode="auto" handoffMembers={['A', 'B', 'C'].map(n => ({ chatId: W.chatByName.get(n)!, name: n, busy: false }))}
+        groupPolicies={W.pool.getGroup(W.g.id)!.handoffPolicies as never} memberBotIdByChatId={new Map([...W.chatByName].map(([n, c]) => [c, W.botByName.get(n)!]))} onApprovePendingHandoff={async () => {}} onUpdateGroupPolicies={async () => {}} t={t} />)
+      const cards = hs.map(h => `${W.nameOfChat(h.fromChatId)}→${W.nameOfChat(h.targetChatId)}:${h.autoReason}:${view.container.querySelector(`[data-decision-auto-reason-id="${h.handoffId}"]`)?.textContent ?? '(no card)'}:enable=${view.container.querySelector(`[data-decision-enable-auto="${h.handoffId}"]`) !== null}`)
+      view.unmount()
+      out('Q14 ' + JSON.stringify({ cards }))
+    } finally { await done(W) }
+  }, 30_000)
+
+  it('Q15 auto mode: explicit rule notice shows 关闭免批; clicking it does not stop auto; lock B→C then B→C asks', async () => {
+    const { W } = await world2('rv199-q15-', ['A', 'B', 'C'], [['A', 'C', 'auto-when-viewing']], { handoffDefaultMode: 'auto' })
+    try {
+      W.beh.set('A', async c => { if (c.run === 1) { await c.propose('C'); await c.propose('B') } return { output: 'A', stopReason: 'completed' } })
+      W.beh.set('B', async c => { if (c.run === 1) await c.propose('C'); return { output: 'B', stopReason: 'completed' } })
+      await W.post('@A 开始')
+      const r1 = edges(W)
+      const notices = (W.pool as unknown as { projectGroupAttentionNotices: (id: string) => readonly { kind: string; authorName: string }[] }).projectGroupAttentionNotices(W.g.id).filter(n => n.kind === 'auto-handoff')
+      const src0 = makeDomainSource(W.pool.getGroupDomain(W.g.id).handoffs as never); const snap0 = { ...src0.getSnapshot(), attentionNotices: notices }
+      const upd = vi.fn(async (_p: unknown) => {})
+      const view = render(<SharedDomainPanel domain={{ ...src0, getSnapshot: () => snap0 } as never} wide groupDefaultMode="auto" handoffMembers={['A', 'B', 'C'].map(n => ({ chatId: W.chatByName.get(n)!, name: n, busy: false }))}
+        groupPolicies={W.pool.getGroup(W.g.id)!.handoffPolicies as never} memberBotIdByChatId={new Map([...W.chatByName].map(([n, c]) => [c, W.botByName.get(n)!]))} onApprovePendingHandoff={async () => {}} onUpdateGroupPolicies={upd as never} t={t} />)
+      const rows = [...view.container.querySelectorAll('[data-attention-notice]')].map(el => `${el.textContent?.split('已自动交接')[0]}:${el.querySelector('[data-attention-disable-policy]') ? '关闭免批' : ''}${el.querySelector('[data-attention-lock-pair]') ? '设为需审批' : ''}`)
+      view.container.querySelector<HTMLButtonElement>('[data-attention-disable-policy]')?.click(); await flushAsync(20)
+      const disablePayload = upd.mock.calls[0]?.[0] as never
+      view.container.querySelector<HTMLButtonElement>('[data-attention-lock-pair]')?.click(); await flushAsync(20)
+      const lockPayload = upd.mock.calls[1]?.[0] as never
+      view.unmount()
+      W.pool.updateGroup(W.g.id, { handoffPolicies: disablePayload } as never)
+      let n0 = W.hos().length
+      W.beh.set('A', async c => { if (c.run === 2) await c.propose('C'); return { output: 'A', stopReason: 'completed' } })
+      await W.post('@A 再来')
+      const afterDisable = edges(W).slice(n0)
+      W.pool.updateGroup(W.g.id, { handoffPolicies: lockPayload } as never)
+      n0 = W.hos().length
+      W.beh.set('B', async c => { if (c.run === (W.runs.get('B') ?? 0)) await c.propose('C'); return { output: 'B', stopReason: 'completed' } })
+      await W.post('@B 再来')
+      out('Q15 ' + JSON.stringify({ r1, rows, afterDisableRule: afterDisable, afterLockBtoC: edges(W).slice(n0) }))
+    } finally { await done(W) }
+  }, 30_000)
+
+  it('Q16 auto mode, target busy: handoff queues (D168) and is delivered after the target turn', async () => {
+    const { W } = await world2('rv199-q16-', ['A', 'B'], [], { handoffDefaultMode: 'auto' })
+    try {
+      let release: () => void = () => {}
+      const gate = new Promise<void>(r => { release = r })
+      W.beh.set('B', async c => { if (c.run === 1) await gate; return { output: `B${c.run}`, stopReason: 'completed' } })
+      W.beh.set('A', async c => { if (c.run === 1) await c.propose('B'); return { output: 'A', stopReason: 'completed' } })
+      const p = W.pool.postToGroupRoom(W.g.id, '@A 一 @B 二')
+      await flushAsync(400)
+      const whileBusy = { edges: edges(W), queued: (W.pool.chatInfo(W.chatByName.get('B')!) as unknown as { queuedSends?: unknown[] })?.queuedSends?.length ?? null, bRuns: W.runs.get('B') ?? 0 }
+      release()
+      await Promise.all(p.wakes); await W.settle(1500)
+      out('Q16 ' + JSON.stringify({ whileBusy, after: { edges: edges(W), bRuns: W.runs.get('B') ?? 0, approvals: W.approvals() } }))
+    } finally { await done(W) }
+  }, 30_000)
+})
+
+describe('rv199c', () => {
+  it('Q17 5-bot ring in auto mode: fuse should stop at the 16th hop', async () => {
+    const names = ['R0', 'R1', 'R2', 'R3', 'R4']
+    const { W } = await world2('rv199-q17-', names, [], { handoffDefaultMode: 'auto' })
+    try {
+      let total = 0
+      names.forEach((n, i) => W.beh.set(n, async c => { total += 1; if (total <= 40) await c.propose(names[(i + 1) % 5]!); return { output: n, stopReason: 'completed' } }))
+      await W.post('@R0 开始')
+      await W.settle(3000)
+      out('Q17 ' + JSON.stringify({ turns: total, ...compact(edges(W)) }))
+    } finally { await done(W) }
+  }, 60_000)
+})
+
+import { statSync, copyFileSync, existsSync } from 'node:fs'
+const regGroups = (path: string) => { const r = JSON.parse(readFileSync(path, 'utf8')); return (Array.isArray(r.groups) ? r.groups : Object.values(r.groups ?? {})) as Record<string, unknown>[] }
+const hopView = (g: { name?: unknown; maxAutoHops?: unknown; maxAutoHopsVersion?: unknown }) => `${String(g.name)}:${g.maxAutoHops ?? '-'}/v${g.maxAutoHopsVersion ?? '-'}`
+const reload = async (dir: string, reg: string) => { const h = makePoolWithBridge(dir, async () => ({ output: 'ok', stopReason: 'completed' }), { registryPath: reg }); const gs = h.pool.listGroups().map(hopView); await h.pool.disposeAll(); await h.bridge.dispose(); return gs }
+
+describe('rv201', () => {
+  it('S1 forged legacy registry: cap absent/1/2/6/0, v2+5, v2+6, version "2" string, 21 → load, re-load (no second write)', async () => {
+    const dir = makeTempDir('rv201-s1-')
+    const reg = `${dir}/reg.json`
+    const W = await world(dir, ['A', 'B'], [], null, reg)
+    const gid = W.g.id
+    await done(W)
+    const raw = JSON.parse(readFileSync(reg, 'utf8'))
+    const base = raw.groups[0]
+    const variants: Record<string, Record<string, unknown>> = {
+      absent: {}, cap1: { maxAutoHops: 1 }, cap2: { maxAutoHops: 2 }, cap6: { maxAutoHops: 6 }, cap0: { maxAutoHops: 0 },
+      v2cap5: { maxAutoHops: 5, maxAutoHopsVersion: 2 }, v2cap6: { maxAutoHops: 6, maxAutoHopsVersion: 2 }, vStr: { maxAutoHops: 6, maxAutoHopsVersion: '2' }, cap21: { maxAutoHops: 21 }, v3cap4: { maxAutoHops: 4, maxAutoHopsVersion: 3 },
+    }
+    raw.groups = Object.entries(variants).map(([k, v], i) => { const g = { ...base, id: i === 0 ? gid : `${gid.slice(0, -2)}${String(i).padStart(2, '0')}`, name: k }; delete g.maxAutoHops; delete g.maxAutoHopsVersion; return { ...g, ...v } })
+    raw.groups.forEach((g: Record<string, unknown>, i: number) => { if (i > 0) g['members'] = [] })
+    writeFileSync(reg, JSON.stringify(raw, undefined, 2))
+    const m0 = statSync(reg).mtimeMs
+    await flushAsync(20)
+    const firstLoad = await reload(dir, reg)
+    const m1 = statSync(reg).mtimeMs
+    const onDisk1 = regGroups(reg).map(hopView)
+    await flushAsync(20)
+    const secondLoad = await reload(dir, reg)
+    const m2 = statSync(reg).mtimeMs
+    out('S1 ' + JSON.stringify({ firstLoad, onDisk1, wroteOnFirstLoad: m1 !== m0, wroteOnSecondLoad: m2 !== m1, secondSame: JSON.stringify(secondLoad) === JSON.stringify(firstLoad) }))
+  }, 30_000)
+
+  it('S2 "dsh 插件开发" shape after upgrade (3 pairs stored at 2, group cap absent): how far does it run?', async () => {
+    const { W } = await world2('rv201-s2-', ['设计', '复验', '发布'], [['设计', '复验', 'auto-when-viewing'], ['复验', '发布', 'auto-when-viewing'], ['发布', '设计', 'auto-when-viewing']], { legacyPairHops: 2 })
+    try {
+      loopBeh(W, { 设计: Array(5).fill('复验'), 复验: Array(5).fill('发布'), 发布: Array(5).fill('设计') })
+      await W.post('@设计 开始')
+      const e = edges(W)
+      out('S2 ' + JSON.stringify({ cap: W.pool.getGroup(W.g.id)?.maxAutoHops ?? null, ...compact(e), firstFive: e.slice(0, 5) }))
+    } finally { await done(W) }
+  }, 30_000)
+
+  it('S3 "LingCLI" shape: legacy group cap 6 + 5 pairs at 6, written as pre-2.4.0 registry, then reload and run a 7-bot chain', async () => {
+    const dir = makeTempDir('rv201-s3-')
+    const reg = `${dir}/reg.json`
+    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+    const W = await world(dir, names, names.slice(0, -1).map((n, i) => [n, names[i + 1]!] as const), 6, reg, 6)
+    const gid = W.g.id
+    const nameBySid = new Map([...W.chatByName].map(([n, c]) => [W.pool.chatInfo(c)!.remoteSessionId, n]))
+    await done(W)
+    const raw = JSON.parse(readFileSync(reg, 'utf8')); delete raw.groups[0].maxAutoHopsVersion; raw.groups[0].maxAutoHops = 6
+    writeFileSync(reg, JSON.stringify(raw, undefined, 2))
+    let bridgeRef: MainContextBridge | undefined
+    const runs = new Map<string, number>()
+    const h = makePoolWithBridge(dir, async (sid) => {
+      const n = nameBySid.get(sid) ?? sid; const r = (runs.get(n) ?? 0) + 1; runs.set(n, r)
+      const i = names.indexOf(n)
+      if (r === 1 && i >= 0 && i < names.length - 1) { const g = await bridgeRef!.issueGroup(W.chatByName.get(n)!); await mcpCall(g.url, g.token, 'propose_handoff', { target: names[i + 1]!, summary: `${n}→`, context: 'x' }) }
+      return { output: n, stopReason: 'completed' }
+    }, { registryPath: reg })
+    bridgeRef = h.bridge
+    try {
+      const g = h.pool.getGroup(gid)!
+      await Promise.all(h.pool.postToGroupRoom(gid, '@A 开始').wakes)
+      const end = Date.now() + 8000; let prev = -1
+      while (Date.now() < end) { await flushAsync(200); const n = h.pool.getGroupDomain(gid).handoffs.length; if (n === prev && [...W.chatByName.values()].every(c => h.pool.chatInfo(c)?.inFlight === undefined)) break; prev = n }
+      const hs = h.pool.getGroupDomain(gid).handoffs
+      out('S3 ' + JSON.stringify({ capAfterLoad: `${g.maxAutoHops}/v${g.maxAutoHopsVersion ?? '-'}`, autos: hs.filter(x => x.state === 'approved').length, asks: hs.filter(x => x.state !== 'approved').map(x => x.autoReason) }))
+    } finally { await h.pool.disposeAll(); await h.bridge.dispose() }
+  }, 30_000)
+
+  it('S4 2.4.0 user sets 5 → every other group write → restart: still 5? hop 6 stops?', async () => {
+    const dir = makeTempDir('rv201-s4-')
+    const reg = `${dir}/reg.json`
+    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G']
+    const W = await world(dir, names, [], null, reg)
+    const steps: Record<string, string> = {}
+    const snap = () => { const g = W.pool.getGroup(W.g.id)!; return `${g.maxAutoHops ?? '-'}/v${g.maxAutoHopsVersion ?? '-'}` }
+    try {
+      W.pool.updateGroup(W.g.id, { maxAutoHops: 5 } as never); steps['set5'] = snap()
+      W.pool.updateGroup(W.g.id, { name: 'G2' }); steps['rename'] = snap()
+      W.pool.updateGroup(W.g.id, { handoffPolicies: names.slice(0, -1).map((n, i) => ({ id: `p${i}`, fromBotId: W.botByName.get(n)!, toBotId: W.botByName.get(names[i + 1]!)!, mode: 'auto-when-viewing' as const, enabled: true })) }); steps['policies'] = snap()
+      W.pool.updateGroup(W.g.id, { handoffDefaultMode: 'auto' } as never); steps['modeAuto'] = snap()
+      W.pool.updateGroup(W.g.id, { handoffDefaultMode: 'manual' } as never); steps['modeManual'] = snap()
+      W.pool.pinGroupRule(W.g.id, '改动前先跑测试'); steps['pinRule'] = snap()
+      W.pool.updateGroup(W.g.id, { hostChatId: W.chatByName.get('B')! }); steps['host'] = snap()
+      W.pool.removeGroupMember(W.g.id, W.chatByName.get('G')!); steps['removeMember'] = snap()
+      W.pool.addGroupMember(W.g.id, W.chatByName.get('G')!); steps['addMember'] = snap()
+      W.pool.updateGroup(W.g.id, { handoffPolicies: names.slice(0, -1).map((n, i) => ({ id: `p${i}`, fromBotId: W.botByName.get(n)!, toBotId: W.botByName.get(names[i + 1]!)!, mode: 'auto-when-viewing' as const, enabled: true })) }); steps['policiesAgain'] = snap()
+    } finally { await done(W) }
+    const afterRestart = await reload(dir, reg)
+    // run the 7-bot chain on the restarted pool via a fresh world reading the same registry is complex; evaluate via a new world2 instead
+    const { W: W2 } = await world2('rv201-s4b-', names, names.slice(0, -1).map((n, i) => [n, names[i + 1]!, 'auto-when-viewing'] as const), { maxAutoHops: 5 })
+    try { loopBeh(W2, Object.fromEntries(names.slice(0, -1).map((n, i) => [n, [names[i + 1]!]]))); await W2.post('@A 开始'); steps['run5'] = JSON.stringify(compact(edges(W2))) } finally { await done(W2) }
+    out('S4 ' + JSON.stringify({ steps, afterRestart }))
+  }, 60_000)
+
+  it('S5 copy of the USER registry (read-only copy into tmp): what changes on load?', async () => {
+    const src = `${process.env.HOME}/.dsh/storages/acp-resume/registry.json`
+    if (!existsSync(src)) { out('S5 ' + JSON.stringify({ skipped: 'no user registry' })); return }
+    const dir = makeTempDir('rv201-s5-')
+    const reg = `${dir}/registry.json`
+    copyFileSync(src, reg)
+    const before = JSON.parse(readFileSync(reg, 'utf8'))
+    const h = makePoolWithBridge(dir, async () => ({ output: 'ok', stopReason: 'completed' }), { registryPath: reg })
+    const mem = h.pool.listGroups().map(hopView)
+    await h.pool.disposeAll(); await h.bridge.dispose()
+    const after = JSON.parse(readFileSync(reg, 'utf8'))
+    const strip = (r: Record<string, unknown>) => { const c = JSON.parse(JSON.stringify(r)); for (const g of (c.groups ?? [])) { delete g.maxAutoHops; delete g.maxAutoHopsVersion } return c }
+    const sameExceptHops = JSON.stringify(strip(before)) === JSON.stringify(strip(after))
+    const keysDiff = Object.keys(before).filter(k => JSON.stringify(before[k]) !== JSON.stringify(after[k]))
+    out('S5 ' + JSON.stringify({ inMemory: mem, onDiskBefore: (before.groups ?? []).map(hopView), onDiskAfter: (after.groups ?? []).map(hopView), sameExceptHopFields: sameExceptHops, changedTopKeys: keysDiff, sessions: [before.sessions?.length, after.sessions?.length], bots: [before.bots?.length, after.bots?.length] }))
+  }, 30_000)
+
+  it('S6 settings modal after the fix: migrated / absent / explicit 5; uncheck + save; mode switch keeps checkbox', async () => {
+    const res: Record<string, unknown> = {}
+    for (const [label, cap] of [['absent', undefined], ['zero', 0], ['five', 5]] as const) {
+      const { W } = await world2(`rv201-s6-${label}-`, ['A', 'B', 'C'], [['A', 'B', 'auto-when-viewing']], cap === undefined ? {} : { maxAutoHops: cap })
+      try {
+        const onUpdate = vi.fn(async (_id: string, _p: unknown) => {})
+        const view = render(<GroupSettingsModal open group={W.pool.projectGroup(W.pool.getGroup(W.g.id)!) as never} memberChats={memberChats(W) as never}
+          candidates={[]} onClose={() => {}} onUpdate={onUpdate as never} onDelete={async () => {}} onAddMember={async () => {}} onRemoveMember={async () => {}} t={t} />)
+        const q = (s: string) => view.container.querySelector<HTMLElement>(s)
+        const st = () => ({ unlimited: (q('[data-group-policy-unlimited]') as HTMLInputElement | null)?.checked ?? null, slider: (q('[data-group-policy-max-hops]') as HTMLInputElement | null)?.value ?? null })
+        const open0 = st()
+        await act(async () => { q('[data-group-policy-default-mode="auto"]')!.click() })
+        const afterAuto = st()
+        await act(async () => { q('[data-group-policy-default-mode="manual"]')!.click() })
+        const afterManual = st()
+        if (open0.unlimited === true) { await act(async () => { fireEvent.click(q('[data-group-policy-unlimited]')!) }) }
+        const afterUncheck = st()
+        await act(async () => { (q('[data-group-settings-save]') as HTMLButtonElement).click() })
+        await flushAsync(20)
+        const payload = onUpdate.mock.calls[0]?.[1] as { maxAutoHops?: number; handoffDefaultMode?: string } | undefined
+        res[label] = { open0, afterAuto, afterManual, afterUncheck, saved: payload === undefined ? 'NO-SAVE' : { maxAutoHops: payload.maxAutoHops ?? '-', mode: payload.handoffDefaultMode ?? '-' } }
+        view.unmount()
+      } finally { await done(W) }
+    }
+    out('S6 ' + JSON.stringify(res))
+  }, 60_000)
+})
