@@ -177,7 +177,7 @@ afterEach(() => {
 })
 
 describe('2.1.2 B · Adaptive Top Member Strip', () => {
-  it('pure helpers: orderRoomHeaderMembers puts running first (preserving join order) & computeVisibleMemberCount packs adaptively', () => {
+  it('pure helpers: orderRoomHeaderMembers preserves fixed join order (D204-B) & computeVisibleMemberCount packs adaptively', () => {
     const list = [
       { id: 'm1', run: false },
       { id: 'm2', run: false },
@@ -185,7 +185,7 @@ describe('2.1.2 B · Adaptive Top Member Strip', () => {
       { id: 'm4', run: false },
       { id: 'm5', run: true },
     ]
-    expect(orderRoomHeaderMembers(list, x => x.run).map(x => x.id)).toEqual(['m3', 'm5', 'm1', 'm2', 'm4'])
+    expect(orderRoomHeaderMembers(list, x => x.run).map(x => x.id)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5'])
 
     // All 7 fit in 800px
     expect(computeVisibleMemberCount(800, [90, 90, 90, 90, 90, 90, 90], 78, 6)).toBe(7)
@@ -220,9 +220,9 @@ describe('2.1.2 B · Adaptive Top Member Strip', () => {
     const pills = [...strip.querySelectorAll<HTMLElement>('[data-room-member-pill]')]
     expect(pills).toHaveLength(7)
 
-    // Mutation ②: Running members (`chat-4`, `chat-6`) appear FIRST in join order, followed by idle `chat-1, chat-2, chat-3, chat-5, chat-7`
+    // Mutation ② (revised by D204-B): Top bar keeps fixed join order regardless of running/unread state
     expect(pills.map(p => p.getAttribute('data-room-member-pill'))).toEqual([
-      'chat-4', 'chat-6', 'chat-1', 'chat-2', 'chat-3', 'chat-5', 'chat-7',
+      'chat-1', 'chat-2', 'chat-3', 'chat-4', 'chat-5', 'chat-6', 'chat-7',
     ])
 
     // Mutation ⑤: ZERO `默认接话` badge or text in the top member strip!
@@ -294,12 +294,9 @@ describe('2.1.2 B · Adaptive Top Member Strip', () => {
       const visibleIds = visiblePills.map(p => p.getAttribute('data-room-member-pill'))
       expect(visibleIds.length).toBeLessThan(7)
       expect(visibleIds.length).toBeGreaterThanOrEqual(2)
-      // Mutation ③: BOTH running members (`chat-4`, `chat-6`) MUST stay visible; folded ones are strictly non-running!
-      expect(visibleIds).toContain('chat-4')
-      expect(visibleIds).toContain('chat-6')
-      const foldedIds = ['chat-1', 'chat-2', 'chat-3', 'chat-4', 'chat-5', 'chat-6', 'chat-7'].filter(id => !visibleIds.includes(id))
-      expect(foldedIds).not.toContain('chat-4')
-      expect(foldedIds).not.toContain('chat-6')
+      // Mutation ③ (revised by D204-B): Narrow strip packs strictly from join order; aggregate `成员 7 ▾` reflects all running members (including folded ones).
+      expect(visibleIds).toEqual(['chat-1', 'chat-2', 'chat-3', 'chat-4', 'chat-5', 'chat-6', 'chat-7'].slice(0, visibleIds.length))
+      expect(strip.querySelector('[data-room-members-running="2"]')).not.toBeNull()
 
       // Mutation ⑥: Open overflow member menu and click `@` on folded member `chat-7` (文档整理) -> inserts `@文档整理 ` into composer
       const trigger = strip.querySelector('[data-group-member-menu-trigger]') as HTMLButtonElement

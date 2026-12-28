@@ -881,6 +881,14 @@ const styles = {
     height: 20,
     color: 'var(--dsw-alias-label-secondary)',
   },
+  attentionDismissAllBtn: {
+    ...GHOST_LINK_STYLE,
+    marginLeft: 'auto',
+    padding: '0 4px',
+    fontSize: FONT_SIZE_MICRO,
+    height: 20,
+    color: 'var(--dsw-alias-label-secondary)',
+  },
   upgradePromptCard: {
     display: 'flex',
     alignItems: 'center',
@@ -1959,6 +1967,8 @@ export interface SharedDomainPanelProps {
   readonly onApprovePendingHandoff?: (handoff: PanelGroupHandoff, options?: { readonly manualOverride?: boolean; readonly assistOnly?: boolean }) => Promise<void>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnorePendingHandoff?: (handoffId: string) => Promise<void>
+  /** Dismiss Tier-2 alert notices in "需要你知道" and clear acknowledged error dots (D204). */
+  readonly onDismissAttention?: (noticeIds?: readonly string[]) => Promise<void>
   /** Quick option click reply to a pending `ask_user` prompt (D151). */
   readonly onReplyUserAsk?: (askId: string, text: string, chosenOption?: string) => Promise<void>
   /** Focus the composer targeting the asking Bot with a quoted ask banner (D151). */
@@ -2009,6 +2019,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   onApproveTaskHandoff,
   onApprovePendingHandoff,
   onIgnorePendingHandoff,
+  onDismissAttention,
   onReplyUserAsk,
   onFocusReplyUserAsk,
   onDismissUserAsk,
@@ -2061,10 +2072,12 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   } | undefined>(undefined)
   const [upgradingPolicy, setUpgradingPolicy] = useState(false)
   const [disablingPolicies, setDisablingPolicies] = useState<ReadonlySet<string>>(() => new Set())
+  const [dismissingNotices, setDismissingNotices] = useState<ReadonlySet<string>>(() => new Set())
   const [policyActionError, setPolicyActionError] = useState<string | undefined>(undefined)
   useEffect(() => {
     setPendingUpgrade(undefined)
     setPolicyActionError(undefined)
+    setDismissingNotices(new Set())
   }, [domain])
   /** D138: Non-transient approve rejections latch the button disabled with reason until task/handoff state changes. */
   const [rejectedHandoffs, setRejectedHandoffs] = useState<ReadonlyMap<string, {
@@ -2230,6 +2243,28 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
         })
       })
   }, [disablingPolicies, groupPolicies, onUpdateGroupPolicies, t])
+
+  const handleDismissAttention = useCallback((noticeId: string | undefined) => {
+    const key = noticeId ?? '__all__'
+    if (onDismissAttention === undefined || dismissingNotices.has(key) || dismissingNotices.has('__all__')) return
+    setDismissingNotices(prev => new Set(prev).add(key))
+    setPolicyActionError(undefined)
+    void onDismissAttention(noticeId === undefined ? undefined : [noticeId])
+      .catch((error: unknown) => {
+        const msg = error instanceof Error && error.message.trim() !== ''
+          ? error.message
+          : t('roomHandoffErrorGeneric')
+        setPolicyActionError(msg)
+      })
+      .finally(() => {
+        setDismissingNotices(prev => {
+          if (!prev.has(key)) return prev
+          const nextSet = new Set(prev)
+          nextSet.delete(key)
+          return nextSet
+        })
+      })
+  }, [dismissingNotices, onDismissAttention, t])
 
   const handleIgnorePendingHandoff = useCallback((handoffId: string) => {
     if (onIgnorePendingHandoff === undefined || ignoringHandoffs.has(handoffId) || approvingHandoffs.has(handoffId)) return
@@ -3195,9 +3230,27 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           </section>
         ) : null}
 
-        {/* D116 Block C / D174: Tier-2 persistent attention notices (member error/abort, 2h cap, ignored handoffs, auto-handoff trace) — never steals focus or pops modals. */}
+        {/* D116 Block C / D174 / D204: Tier-2 persistent attention notices (member error/abort, 2h cap, ignored handoffs, auto-handoff trace) — never steals focus or pops modals. */}
         {attentionNotices.length > 0 ? (() => {
-          const hasAlertNotice = attentionNotices.some(n => n.kind !== 'auto-handoff')
+          const alertNotices = attentionNotices.filter(n => n.kind !== 'auto-handoff')
+          const hasAlertNotice = alertNotices.length > 0
+          const formatMemberErrorLead = (authorName: string, rawReason: string): string => {
+            const normalized = rawReason.trim().toLowerCase()
+            if (normalized === 'quota') return t('attentionMemberErrorQuota', { name: authorName })
+            if (normalized === 'auth-required' || normalized === 'login-required') {
+              return t('attentionMemberErrorAuth', { name: authorName })
+            }
+            if (normalized === 'upstream-unavailable') {
+              return t('attentionMemberErrorUpstream', { name: authorName })
+            }
+            if (normalized === 'service-version-mismatch') {
+              return t('attentionMemberErrorVersion', { name: authorName })
+            }
+            if (normalized === 'file-unsupported-backend' || normalized === 'image-unsupported-backend') {
+              return t('attentionMemberErrorAttachment', { name: authorName })
+            }
+            return t('attentionMemberError', { name: authorName })
+          }
           return (
             <section
               style={styles.attentionSection}
@@ -3210,11 +3263,23 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                 <span style={hasAlertNotice ? styles.attentionCount : styles.attentionCountCalm} data-attention-badge="">
                   ({attentionNotices.length})
                 </span>
+                {alertNotices.length > 1 && onDismissAttention !== undefined ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={dismissingNotices.has('__all__')}
+                    style={styles.attentionDismissAllBtn}
+                    data-attention-dismiss-all=""
+                    onClick={() => { handleDismissAttention(undefined) }}
+                  >
+                    {t('attentionDismissAllBtn')}
+                  </Button>
+                ) : null}
               </div>
               {attentionNotices.map((notice) => {
                 const isAutoHandoff = notice.kind === 'auto-handoff'
                 const lead = notice.kind === 'member-error'
-                  ? t('attentionMemberError', { name: notice.authorName })
+                  ? formatMemberErrorLead(notice.authorName, notice.summary)
                   : notice.kind === 'member-aborted'
                     ? t('attentionMemberAborted', { name: notice.authorName })
                     : notice.kind === 'out-of-turn-cap'
@@ -3267,6 +3332,18 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                       <span style={styles.decisionTime} title={formatTurnTimeTitle(t, { at: notice.at }, now)}>
                         {formatTurnTime(t, { at: notice.at }, now)}
                       </span>
+                      {!isAutoHandoff && onDismissAttention !== undefined ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={dismissingNotices.has(notice.id) || dismissingNotices.has('__all__')}
+                          style={styles.attentionDisableBtn}
+                          data-attention-dismiss={notice.id}
+                          onClick={() => { handleDismissAttention(notice.id) }}
+                        >
+                          {t('attentionDismissBtn')}
+                        </Button>
+                      ) : null}
                       {matchingPolicy !== undefined ? (
                         <Button
                           size="sm"

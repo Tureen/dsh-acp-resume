@@ -226,18 +226,18 @@ describe('D144 running-state visual consistency', () => {
       const strip = container.querySelector('[data-room-members]') as HTMLElement
       expect(strip).not.toBeNull()
 
-      // Running members still sort first before narrowing
+      // D204-B: Top bar preserves fixed join order before and after narrowing
       const initialPills = [...strip.querySelectorAll<HTMLElement>('[data-room-member-pill]')]
-      expect(initialPills.map(p => p.getAttribute('data-room-member-pill')).slice(0, 2)).toEqual(['chat-4', 'chat-6'])
+      expect(initialPills.map(p => p.getAttribute('data-room-member-pill')).slice(0, 2)).toEqual(['chat-1', 'chat-2'])
 
-      // Narrow the strip so only 1 running chip fits and the 2nd running member (`chat-6`) is collapsed into `成员 7 ▾`
+      // Narrow the strip so running members (`chat-4`, `chat-6`) collapse into `成员 7 ▾`
       Object.defineProperty(strip, 'clientWidth', { configurable: true, value: 185 })
       act(() => { callbacks.get(strip)?.() })
 
       const visiblePills = [...strip.querySelectorAll<HTMLElement>('[data-room-member-pill]')]
       expect(visiblePills.length).toBeLessThan(7)
-      // First visible chip is still the running member `chat-4`
-      expect(visiblePills[0]?.getAttribute('data-room-member-pill')).toBe('chat-4')
+      // First visible chip remains first joined member `chat-1`
+      expect(visiblePills[0]?.getAttribute('data-room-member-pill')).toBe('chat-1')
 
       // Mutation ①: Top-bar individual chips have ZERO running dot & ZERO breathing animation
       const chipGroups = [...strip.querySelectorAll<HTMLElement>('[data-room-member-group]')]

@@ -287,6 +287,8 @@ export interface MainMonitorWorkbenchActions {
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly ignoreGroupHandoff?: (groupId: string, handoffId: string) => Promise<void>
+  /** Dismiss Tier-2 alert notices in "需要你知道" and clear acknowledged error dots (D204). */
+  readonly dismissGroupAttention?: (groupId: string, noticeIds?: readonly string[]) => Promise<void>
   readonly replyGroupUserAsk?: (
     groupId: string,
     askId: string,
@@ -2657,7 +2659,8 @@ function MainMonitorView({
         const bot = chat.botId !== undefined ? botsById.get(chat.botId) : undefined
         const running = chat.inFlight !== undefined
         const stuck = chat.inFlight?.stuck === true
-        const hasError = isErrorChat(chat)
+        const ackError = m.errorAcknowledged === true && !running && !stuck
+        const hasError = !ackError && isErrorChat(chat)
         if (running) gRunning += 1
         else if (hasError) gError += 1
         if (chat.active) gActive += 1
@@ -2673,7 +2676,7 @@ function MainMonitorView({
           ...(memberModel === undefined ? {} : { model: memberModel }),
           ...(memberEffort === undefined ? {} : { effort: memberEffort }),
           isHost: group.hostChatId === chat.chatId,
-          dotState: chatDotState(chat),
+          dotState: ackError ? (chat.active ? 'done' : 'idle') : chatDotState(chat),
           running,
           stuck,
           hasError,
@@ -3588,6 +3591,9 @@ function MainMonitorView({
             onIgnoreHandoff={workbench.ignoreGroupHandoff === undefined
               ? undefined
               : (groupId, handoffId) => workbench.ignoreGroupHandoff!(groupId, handoffId)}
+            onDismissAttention={workbench.dismissGroupAttention === undefined
+              ? undefined
+              : (groupId, noticeIds) => workbench.dismissGroupAttention!(groupId, noticeIds)}
             onReplyUserAsk={workbench.replyGroupUserAsk === undefined
               ? undefined
               : (askId, text, chosenOption, viaFocus) => workbench.replyGroupUserAsk!(selectedGroup.id, askId, text, chosenOption, viaFocus)}

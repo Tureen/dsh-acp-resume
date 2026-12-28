@@ -209,6 +209,8 @@ export interface PanelGroupMember {
   readonly joinDisposition?: 'taken-over' | 'created-fresh' | 'forked'
   /** Why a fresh session was created instead of taking over an existing one (D164). */
   readonly joinSkipReason?: 'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'
+  /** Memory-only: user acknowledged this member's latest failed group reply via "知道了" (D204). */
+  readonly errorAcknowledged?: true
 }
 
 /** Group-level default handoff approval mode (D199, 2.4.0). */

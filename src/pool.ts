@@ -76,6 +76,7 @@ import {
   assertGroupRulesByteLimit,
   buildGroupAgreementsResource,
   buildPendingHandoffsUntrustedResource,
+  collectDismissedAttentionIds,
   formatUserAskQuotePrefix,
   generateEntityId,
   generateFenceNonce,
@@ -188,7 +189,7 @@ import {
 import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { buildChildArgs, stripVolatileFlags, type AgentEngineSetting, type ModelSelect } from './engine.js'
-import type { FailureKind } from './failure-class.js'
+import { classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
 import { commandKind, effortKindFor, effortLevelsFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault } from './settings-rules.js'
 import { TurnLog, type LogEntry, type LogEntryInput } from './turn-log.js'
 import type { PermissionRequestResolver } from './permission-request.js'
@@ -4931,7 +4932,7 @@ export class AcpSessionPool {
     const boards = this.groupBoards.list(groupId, peers)
     const handoffs = this.reconcileGroupHandoffs(groupId)
     const userAsks = this.reconcileGroupUserAsks(groupId)
-    const attentionNotices = this.projectGroupAttentionNotices(groupId, handoffs)
+    const attentionNotices = this.projectGroupAttentionNotices(groupId, handoffs, backendStatus)
     const memberAvailability: Record<string, GroupMemberAvailability> = {}
     for (const member of group.members) {
       const diag = this.diagnoseMemberSendability(member.chatId, backendStatus)
@@ -5257,7 +5258,7 @@ export class AcpSessionPool {
     const afterSeq = options?.afterSeq
     const all = rawFull.filter(entry => {
       if (afterSeq !== undefined && entry.seq <= afterSeq) return false
-      if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated') return false
+      if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated' || entry.kind === 'attention-dismissed') return false
       if (entry.kind === 'system' && entry.event === 'handoff-queued' && entry.handoffId !== undefined) {
         return activeQueuedHandoffIds.has(entry.handoffId) || deliveredHandoffIds.has(entry.handoffId)
       }
@@ -9103,10 +9104,15 @@ export class AcpSessionPool {
     const decisionCount = pendingHandoffs.length + activeExpiredHandoffs.length + pendingUserAsks.length
     // D174: Successful `auto-handoff` notices are informational in "需要你知道" — NEVER flash a red alert dot on the left rail.
     const attentionCount = this.projectGroupAttentionNotices(group.id, handoffs).filter(n => n.kind !== 'auto-handoff').length
+    const entries = this.groupLog.read(group.id)
+    const dismissedIds = collectDismissedAttentionIds(entries)
+    const memberSet = new Set(group.members.map(m => m.chatId))
+    const latestReplyByChat = new Map<string, GroupReplyPost>()
     let latestReplySeq = 0
-    for (const entry of this.groupLog.read(group.id)) {
-      if (entry.kind === 'reply' && entry.seq > latestReplySeq) {
-        latestReplySeq = entry.seq
+    for (const entry of entries) {
+      if (entry.kind === 'reply') {
+        if (entry.seq > latestReplySeq) latestReplySeq = entry.seq
+        if (memberSet.has(entry.chatId)) latestReplyByChat.set(entry.chatId, entry)
       }
     }
     return {
@@ -9120,10 +9126,36 @@ export class AcpSessionPool {
       members: group.members.map(member => {
         const entry = this.registry.get(member.chatId)
         const displayName = entry === undefined ? member.chatId : this.displayNameForMember(entry)
+        const latestReply = latestReplyByChat.get(member.chatId)
+        let errorAcknowledged = false
+        if (latestReply !== undefined && latestReply.stopReason === 'error' && dismissedIds.has(`err:${member.chatId}:${latestReply.seq}`)) {
+          // Only a newer actual turn (e.g. a later Focus Direct failure) invalidates acknowledgement;
+          // non-turn lifecycle events such as `idle-released` or `reconnected` must never re-light red (D204).
+          const turnEntries = this.turnLog.read(member.chatId)
+          let lastTurnSeq: number | undefined
+          let lastTurnAt: number | undefined
+          for (let i = turnEntries.length - 1; i >= 0; i -= 1) {
+            const item = turnEntries[i]!
+            if (item.kind === 'turn') {
+              lastTurnSeq = item.seq
+              lastTurnAt = item.at
+              break
+            }
+          }
+          if (
+            lastTurnSeq === undefined
+            || (latestReply.turnSeq > 0
+              ? lastTurnSeq <= latestReply.turnSeq
+              : (lastTurnAt !== undefined && lastTurnAt <= latestReply.at))
+          ) {
+            errorAcknowledged = true
+          }
+        }
         return {
           chatId: member.chatId,
           ...(member.roleHint === undefined ? {} : { roleHint: member.roleHint }),
           displayName,
+          ...(errorAcknowledged ? { errorAcknowledged: true as const } : {}),
         }
       }),
     }
@@ -9569,6 +9601,44 @@ export class AcpSessionPool {
   }
 
   /**
+   * Single-source F01/D204 failure reason classifier shared between `workbenchGroupPosts` (left stream)
+   * and `projectGroupAttentionNotices` (right rail "需要你知道"), preventing label drift when a generic
+   * `turn-failed` / `error` reply was caused by `needs-login` or a nearby `reconnect-failed` event.
+   */
+  classifyGroupReplyFailure(
+    reply: Pick<GroupReplyPost, 'chatId' | 'at' | 'error' | 'errorDetails'>,
+    backendStatus?: BackendStatusSnapshot,
+  ): string {
+    const rawErr = reply.error !== undefined && reply.error !== '' ? reply.error : undefined
+    if (rawErr !== undefined && rawErr !== 'turn-failed' && rawErr !== 'error') {
+      return rawErr
+    }
+    if (reply.errorDetails?.reason !== undefined && reply.errorDetails.reason !== 'start-failed') {
+      return reply.errorDetails.reason
+    }
+    const chatEntry = this.registry.get(reply.chatId)
+    if (chatEntry !== undefined && backendStatus !== undefined) {
+      const backendId = this.backendName(chatEntry)
+      const status = backendStatus.backends.find(b => b.id === backendId)
+      if (status !== undefined && (status.readiness === 'needs-login' || status.reason === 'login-required')) {
+        return 'auth-required'
+      }
+    }
+    if (chatEntry !== undefined) {
+      const recent = this.turnLog.read(reply.chatId)
+      for (let i = recent.length - 1; i >= 0; i -= 1) {
+        const ev = recent[i]!
+        if (ev.kind === 'event' && ev.event === 'reconnect-failed' && Math.abs(ev.at - reply.at) <= 15_000) {
+          if (isAuthFailure({ message: ev.error })) return 'auth-required'
+          const kind = classifyFailure({ message: ev.error })
+          if (kind !== undefined) return kind
+        }
+      }
+    }
+    return rawErr ?? 'execution-failed'
+  }
+
+  /**
    * Project Tier-2 persistent attention notices for a group (D116 Block C):
    * 1. Member latest reply failed (`stopReason === 'error'`) or was aborted (`'cancelled'`).
    * 2. Member hit the 2h out-of-turn background work cap (`member-released-out-of-turn-cap`) after its last completed reply.
@@ -9577,11 +9647,13 @@ export class AcpSessionPool {
   projectGroupAttentionNotices(
     groupId: string,
     reconciledHandoffs?: readonly ProjectedGroupHandoff[],
+    backendStatus?: BackendStatusSnapshot,
   ): readonly GroupAttentionNotice[] {
     const group = this.registry.getGroup(groupId)
     if (group === undefined) return []
     const memberSet = new Set(group.members.map(m => m.chatId))
     const entries = this.groupLog.read(groupId)
+    const dismissedIds = collectDismissedAttentionIds(entries)
     const notices: GroupAttentionNotice[] = []
 
     // Track per-member latest reply and latest 2h-cap release after their last completed reply.
@@ -9605,13 +9677,14 @@ export class AcpSessionPool {
 
     for (const [chatId, reply] of latestReplyByChat) {
       if (reply.stopReason === 'error') {
+        const effectiveErr = this.classifyGroupReplyFailure(reply, backendStatus)
         notices.push({
           id: `err:${chatId}:${reply.seq}`,
           kind: 'member-error',
           at: reply.at,
           chatId,
           authorName: reply.authorName,
-          summary: reply.error !== undefined && reply.error !== '' ? reply.error : 'execution-failed',
+          summary: effectiveErr,
           postSeq: reply.seq,
         })
       } else if (reply.stopReason === 'cancelled') {
@@ -9751,11 +9824,51 @@ export class AcpSessionPool {
       }
     }
 
-    // D116 H2: Tier-2 attention notices strictly cover errors, aborts, 2h background-cap releases,
-    // and D174 auto-handoff audit traces / fallback failures.
-    // Ignored handoffs are intentional user decisions — they remain quiet room traces, NEVER red alert dots.
-    notices.sort((a, b) => b.at - a.at)
-    return notices
+    // D116 H2 + D204: Tier-2 attention notices strictly cover errors, aborts, 2h background-cap releases,
+    // and D174 auto-handoff audit traces / fallback failures, excluding IDs explicitly dismissed via "知道了".
+    const filtered = dismissedIds.size > 0
+      ? notices.filter(n => n.kind === 'auto-handoff' || !dismissedIds.has(n.id))
+      : notices
+    filtered.sort((a, b) => b.at - a.at)
+    return filtered
+  }
+
+  /**
+   * Persist human acknowledgment ("知道了" / "全部知道了") for one or more Tier-2 alert notices in a group (D204, 2.4.2):
+   * - Writes a hidden event-sourced `attention-dismissed` entry to `groups/<groupId>.jsonl` (zero `registry.json` change, survives restarts).
+   * - Never dismisses informational `auto-handoff` notices (those use "关闭免批" / "设为需审批") and never silences future failures on newer turns.
+   * - Idempotent: no-op when no active alert notice matches.
+   */
+  dismissGroupAttention(groupId: string, noticeIds?: readonly string[]): { readonly dismissedIds: readonly string[] } {
+    this.assertLive()
+    if (this.registry.getGroup(groupId) === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
+    const activeAlertIds = new Set(
+      this.projectGroupAttentionNotices(groupId)
+        .filter(n => n.kind !== 'auto-handoff')
+        .map(n => n.id),
+    )
+    const requested = noticeIds === undefined || noticeIds.length === 0
+      ? [...activeAlertIds]
+      : [...new Set(noticeIds.map(id => id.trim()).filter(id => id !== '' && activeAlertIds.has(id)))]
+    if (requested.length === 0) return { dismissedIds: [] }
+    const now = Date.now()
+    // Chunk into 64-ID log lines (matching `GroupRoomLog.append`'s per-line cap) so dismiss-all
+    // with >64 active alerts persists every returned ID without silent truncation (D205 L3).
+    for (let i = 0; i < requested.length; i += 64) {
+      this.groupLog.append(groupId, {
+        kind: 'attention-dismissed',
+        at: now,
+        noticeIds: requested.slice(i, i + 64),
+      })
+    }
+    const failures = this.autoHandoffFailuresByGroup.get(groupId)
+    if (failures !== undefined && failures.length > 0) {
+      const dismissedSet = new Set(requested)
+      const remaining = failures.filter(f => !dismissedSet.has(f.id))
+      if (remaining.length === 0) this.autoHandoffFailuresByGroup.delete(groupId)
+      else this.autoHandoffFailuresByGroup.set(groupId, remaining)
+    }
+    return { dismissedIds: requested }
   }
 
   /**

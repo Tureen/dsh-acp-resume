@@ -84,7 +84,12 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
   for (let i = 0; i < a.members.length; i += 1) {
     const am = a.members[i]!
     const bm = b.members[i]!
-    if (am.chatId !== bm.chatId || am.roleHint !== bm.roleHint || am.displayName !== bm.displayName) return false
+    if (
+      am.chatId !== bm.chatId
+      || am.roleHint !== bm.roleHint
+      || am.displayName !== bm.displayName
+      || am.errorAcknowledged !== bm.errorAcknowledged
+    ) return false
   }
   const ap = a.handoffPolicies ?? []
   const bp = b.handoffPolicies ?? []
