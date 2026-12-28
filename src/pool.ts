@@ -189,7 +189,7 @@ import {
 import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { buildChildArgs, stripVolatileFlags, type AgentEngineSetting, type ModelSelect } from './engine.js'
-import type { FailureKind } from './failure-class.js'
+import { classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
 import { commandKind, effortKindFor, effortLevelsFor, resolveEffectiveBackendDefault, validateBackendDefaultEffort, type BackendDefault } from './settings-rules.js'
 import { TurnLog, type LogEntry, type LogEntryInput } from './turn-log.js'
 import type { PermissionRequestResolver } from './permission-request.js'
@@ -4932,7 +4932,7 @@ export class AcpSessionPool {
     const boards = this.groupBoards.list(groupId, peers)
     const handoffs = this.reconcileGroupHandoffs(groupId)
     const userAsks = this.reconcileGroupUserAsks(groupId)
-    const attentionNotices = this.projectGroupAttentionNotices(groupId, handoffs)
+    const attentionNotices = this.projectGroupAttentionNotices(groupId, handoffs, backendStatus)
     const memberAvailability: Record<string, GroupMemberAvailability> = {}
     for (const member of group.members) {
       const diag = this.diagnoseMemberSendability(member.chatId, backendStatus)
@@ -9144,8 +9144,9 @@ export class AcpSessionPool {
           }
           if (
             lastTurnSeq === undefined
-            || lastTurnSeq <= latestReply.turnSeq
-            || (lastTurnAt !== undefined && lastTurnAt <= latestReply.at)
+            || (latestReply.turnSeq > 0
+              ? lastTurnSeq <= latestReply.turnSeq
+              : (lastTurnAt !== undefined && lastTurnAt <= latestReply.at))
           ) {
             errorAcknowledged = true
           }
@@ -9600,6 +9601,44 @@ export class AcpSessionPool {
   }
 
   /**
+   * Single-source F01/D204 failure reason classifier shared between `workbenchGroupPosts` (left stream)
+   * and `projectGroupAttentionNotices` (right rail "需要你知道"), preventing label drift when a generic
+   * `turn-failed` / `error` reply was caused by `needs-login` or a nearby `reconnect-failed` event.
+   */
+  classifyGroupReplyFailure(
+    reply: Pick<GroupReplyPost, 'chatId' | 'at' | 'error' | 'errorDetails'>,
+    backendStatus?: BackendStatusSnapshot,
+  ): string {
+    const rawErr = reply.error !== undefined && reply.error !== '' ? reply.error : undefined
+    if (rawErr !== undefined && rawErr !== 'turn-failed' && rawErr !== 'error') {
+      return rawErr
+    }
+    if (reply.errorDetails?.reason !== undefined && reply.errorDetails.reason !== 'start-failed') {
+      return reply.errorDetails.reason
+    }
+    const chatEntry = this.registry.get(reply.chatId)
+    if (chatEntry !== undefined && backendStatus !== undefined) {
+      const backendId = this.backendName(chatEntry)
+      const status = backendStatus.backends.find(b => b.id === backendId)
+      if (status !== undefined && (status.readiness === 'needs-login' || status.reason === 'login-required')) {
+        return 'auth-required'
+      }
+    }
+    if (chatEntry !== undefined) {
+      const recent = this.turnLog.read(reply.chatId)
+      for (let i = recent.length - 1; i >= 0; i -= 1) {
+        const ev = recent[i]!
+        if (ev.kind === 'event' && ev.event === 'reconnect-failed' && Math.abs(ev.at - reply.at) <= 15_000) {
+          if (isAuthFailure({ message: ev.error })) return 'auth-required'
+          const kind = classifyFailure({ message: ev.error })
+          if (kind !== undefined) return kind
+        }
+      }
+    }
+    return rawErr ?? 'execution-failed'
+  }
+
+  /**
    * Project Tier-2 persistent attention notices for a group (D116 Block C):
    * 1. Member latest reply failed (`stopReason === 'error'`) or was aborted (`'cancelled'`).
    * 2. Member hit the 2h out-of-turn background work cap (`member-released-out-of-turn-cap`) after its last completed reply.
@@ -9608,6 +9647,7 @@ export class AcpSessionPool {
   projectGroupAttentionNotices(
     groupId: string,
     reconciledHandoffs?: readonly ProjectedGroupHandoff[],
+    backendStatus?: BackendStatusSnapshot,
   ): readonly GroupAttentionNotice[] {
     const group = this.registry.getGroup(groupId)
     if (group === undefined) return []
@@ -9637,12 +9677,7 @@ export class AcpSessionPool {
 
     for (const [chatId, reply] of latestReplyByChat) {
       if (reply.stopReason === 'error') {
-        const rawErr = reply.error !== undefined && reply.error !== '' ? reply.error : undefined
-        const effectiveErr = rawErr !== undefined && rawErr !== 'turn-failed' && rawErr !== 'error'
-          ? rawErr
-          : (reply.errorDetails?.reason !== undefined && reply.errorDetails.reason !== 'start-failed'
-              ? reply.errorDetails.reason
-              : (rawErr ?? 'execution-failed'))
+        const effectiveErr = this.classifyGroupReplyFailure(reply, backendStatus)
         notices.push({
           id: `err:${chatId}:${reply.seq}`,
           kind: 'member-error',
@@ -9814,13 +9849,18 @@ export class AcpSessionPool {
     )
     const requested = noticeIds === undefined || noticeIds.length === 0
       ? [...activeAlertIds]
-      : [...new Set(noticeIds.map(id => id.trim()).filter(id => id !== '' && activeAlertIds.has(id)))].slice(0, 64)
+      : [...new Set(noticeIds.map(id => id.trim()).filter(id => id !== '' && activeAlertIds.has(id)))]
     if (requested.length === 0) return { dismissedIds: [] }
-    this.groupLog.append(groupId, {
-      kind: 'attention-dismissed',
-      at: Date.now(),
-      noticeIds: requested,
-    })
+    const now = Date.now()
+    // Chunk into 64-ID log lines (matching `GroupRoomLog.append`'s per-line cap) so dismiss-all
+    // with >64 active alerts persists every returned ID without silent truncation (D205 L3).
+    for (let i = 0; i < requested.length; i += 64) {
+      this.groupLog.append(groupId, {
+        kind: 'attention-dismissed',
+        at: now,
+        noticeIds: requested.slice(i, i + 64),
+      })
+    }
     const failures = this.autoHandoffFailuresByGroup.get(groupId)
     if (failures !== undefined && failures.length > 0) {
       const dismissedSet = new Set(requested)

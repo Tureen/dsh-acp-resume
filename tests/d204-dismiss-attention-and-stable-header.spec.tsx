@@ -117,16 +117,21 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   ToolBlock: ({ title, children }: { title?: ReactNode; children?: ReactNode }) => <div>{title}{children}</div>,
 }))
 
+import { Context } from '@deepseek-ai/cordis'
 import {
   buildGroupRoomDeltaResource,
   formatReadRoomPosts,
   formatSearchGroup,
   GroupRoomLog,
 } from '../src/bot-group-store.ts'
+import type { BackendStatusSnapshot } from '../src/backend-status.ts'
+import { AcpResumePanelService } from '../src/panel.ts'
 import { AcpSessionPool } from '../src/pool.ts'
+import type { TurnLog } from '../src/turn-log.ts'
 import { GroupRoomView, orderRoomHeaderMembers } from '../src/client/GroupRoomView.tsx'
 import { MainMonitor } from '../src/client/MainMonitor.tsx'
 import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
+import { groupEqual } from '../src/client/workbench-source.ts'
 import { zh } from '../src/client/locales.ts'
 import type {
   DetailSource,
@@ -782,5 +787,306 @@ describe('D204 · 「需要你知道」「知道了」同步消红点 + 细化�
     const afterOrder = [...container.querySelectorAll<HTMLElement>('[data-room-member-pill]')]
       .map(el => el.getAttribute('data-room-member-pill'))
     expect(afterOrder).toEqual(['chat-1', 'chat-2', 'chat-3'])
+  })
+
+  it('⑦ D205 M1 · F01 classification parity: reconnect-failed quota/upstream & needs-login align between left stream and right rail', async () => {
+    const dir = makeTempDir('d205-m1-')
+    const pool = makeFakePool(dir)
+    try {
+      const botA = pool.createBot({ name: '重连额度员', purpose: '分析', defaultCwd: dir })
+      const botB = pool.createBot({ name: '未登录员', purpose: '调研', defaultCwd: dir })
+      const group = pool.createGroup({ name: '口径对齐群', defaultCwd: dir })
+      const memA = await pool.addGroupBot(group.id, botA.id)
+      const memB = await pool.addGroupBot(group.id, botB.id)
+
+      const log = (pool as unknown as { groupLog: GroupRoomLog }).groupLog
+      const turnLog = (pool as unknown as { turnLog: TurnLog }).turnLog
+      const now = Date.now()
+      const post1 = log.append(group.id, { kind: 'post', author: 'user', at: now - 5000, text: '试跑', mentions: [memA.chatId, memB.chatId] })
+
+      // (a) Generic `turn-failed` reply + `reconnect-failed` within 15s containing a quota message
+      turnLog.append(memA.chatId, {
+        kind: 'event',
+        at: now - 2500,
+        event: 'reconnect-failed',
+        error: 'HTTP 429: quota exceeded for this billing period',
+      })
+      const errA = log.append(group.id, {
+        kind: 'reply',
+        at: now - 2000,
+        inReplyToSeq: post1.seq,
+        chatId: memA.chatId,
+        authorName: '重连额度员',
+        cwd: dir,
+        turnSeq: 0,
+        stopReason: 'error',
+        output: '',
+        error: 'turn-failed',
+      })
+
+      // (b) Generic `turn-failed` reply on a chat whose backend snapshot reports `needs-login`
+      const errB = log.append(group.id, {
+        kind: 'reply',
+        at: now - 1000,
+        inReplyToSeq: post1.seq,
+        chatId: memB.chatId,
+        authorName: '未登录员',
+        cwd: dir,
+        turnSeq: 0,
+        stopReason: 'error',
+        output: '',
+        error: 'turn-failed',
+      })
+
+      let currentBackendSnap: BackendStatusSnapshot = {
+        checking: false,
+        dispatchEnabled: true,
+        backends: [{ id: 'default', label: 'Default', configured: true, compatibility: 'supported', readiness: 'ready' }],
+      }
+      const ctx = new Context()
+      Object.defineProperty(ctx, 'invocation', {
+        get: () => ({ peer: { principal: { kind: 'owner' } } }),
+        configurable: true,
+      })
+      const panel = new AcpResumePanelService(ctx, pool, undefined, {
+        snapshot: () => currentBackendSnap,
+        check: async () => currentBackendSnap,
+      } as never)
+
+      // Check (a): reconnect-failed quota -> BOTH left stream and right rail classify as `quota`!
+      const postsA = panel.workbenchGroupPosts(group.id)
+      const domainA = panel.workbenchGroupDomain(group.id)
+      const streamErrA = postsA.entries.find(e => e.kind === 'reply' && e.seq === errA.seq)
+      const railErrA = domainA.attentionNotices?.find(n => n.id === `err:${memA.chatId}:${errA.seq}`)
+      expect(streamErrA?.kind === 'reply' ? streamErrA.error : undefined).toBe('quota')
+      expect(railErrA?.summary).toBe('quota')
+
+      // Check (b): backendStatus reports `needs-login` -> BOTH left stream and right rail classify as `auth-required`!
+      currentBackendSnap = {
+        checking: false,
+        dispatchEnabled: false,
+        backends: [{ id: 'default', label: 'Default', configured: true, compatibility: 'supported', readiness: 'needs-login', reason: 'login-required' }],
+      }
+      const postsB = panel.workbenchGroupPosts(group.id)
+      const domainB = panel.workbenchGroupDomain(group.id)
+      const streamErrB = postsB.entries.find(e => e.kind === 'reply' && e.seq === errB.seq)
+      const railErrB = domainB.attentionNotices?.find(n => n.id === `err:${memB.chatId}:${errB.seq}`)
+      expect(streamErrB?.kind === 'reply' ? streamErrB.error : undefined).toBe('auth-required')
+      expect(railErrB?.summary).toBe('auth-required')
+    } finally {
+      await pool.disposeAll()
+    }
+  })
+
+  it('⑧ D205 L2 + L4-a · errorAcknowledged survives idle-released events, clears on same-ms newer turn, and scopes timestamp fallback to turnSeq===0', async () => {
+    const dir = makeTempDir('d205-l2-l4a-')
+    const pool = makeFakePool(dir)
+    try {
+      const botA = pool.createBot({ name: '甲', purpose: '测试', defaultCwd: dir })
+      const botB = pool.createBot({ name: '乙', purpose: '测试', defaultCwd: dir })
+      const group = pool.createGroup({ name: '精度组', defaultCwd: dir })
+      const memA = await pool.addGroupBot(group.id, botA.id)
+      const memB = await pool.addGroupBot(group.id, botB.id)
+      const log = (pool as unknown as { groupLog: GroupRoomLog }).groupLog
+      const turnLog = (pool as unknown as { turnLog: TurnLog }).turnLog
+      const project = () => pool.projectGroup(pool.listGroups().find(g => g.id === group.id)!)
+
+      const t0 = 1_798_400_000_000
+      const post1 = log.append(group.id, { kind: 'post', author: 'user', at: t0 - 1000, text: '触发', mentions: [memA.chatId, memB.chatId] })
+
+      // Member A: turn #1 fails at `t0`, user clicks 「知道了」
+      turnLog.append(memA.chatId, {
+        kind: 'turn',
+        startedAt: t0 - 500,
+        at: t0,
+        message: '触发',
+        output: '',
+        stopReason: 'error',
+        freshSession: false,
+      })
+      const errA = log.append(group.id, {
+        kind: 'reply',
+        at: t0,
+        inReplyToSeq: post1.seq,
+        chatId: memA.chatId,
+        authorName: '甲',
+        cwd: dir,
+        turnSeq: 1,
+        stopReason: 'error',
+        output: '',
+        error: 'quota',
+      })
+      pool.dismissGroupAttention(group.id, [`err:${memA.chatId}:${errA.seq}`])
+      expect(project().members.find(m => m.chatId === memA.chatId)?.errorAcknowledged).toBe(true)
+
+      // L4-a: Non-turn `idle-released` event at `t0 + 60_000` MUST NOT clear `errorAcknowledged`!
+      turnLog.append(memA.chatId, {
+        kind: 'event',
+        at: t0 + 60_000,
+        event: 'idle-released',
+      })
+      expect(project().members.find(m => m.chatId === memA.chatId)?.errorAcknowledged).toBe(true)
+
+      // L2: Brand-new turn #2 occurring in the EXACT SAME millisecond (`at: t0`, `seq: 2 > turnSeq: 1`) MUST clear `errorAcknowledged`!
+      turnLog.append(memA.chatId, {
+        kind: 'turn',
+        startedAt: t0,
+        at: t0,
+        message: '直聊同毫秒新轮',
+        output: '',
+        stopReason: 'error',
+        freshSession: false,
+      })
+      expect(project().members.find(m => m.chatId === memA.chatId)?.errorAcknowledged).toBeUndefined()
+
+      // L2 positive branch: Member B had an earlier turn #1 (`at: t0 - 500`), then a wake failure (`turnSeq: 0`, `at: t0`)
+      turnLog.append(memB.chatId, {
+        kind: 'turn',
+        startedAt: t0 - 800,
+        at: t0 - 500,
+        message: '旧轮',
+        output: 'ok',
+        stopReason: 'completed',
+        freshSession: false,
+      })
+      const errB = log.append(group.id, {
+        kind: 'reply',
+        at: t0,
+        inReplyToSeq: post1.seq,
+        chatId: memB.chatId,
+        authorName: '乙',
+        cwd: dir,
+        turnSeq: 0,
+        stopReason: 'error',
+        output: '',
+        error: 'quota',
+      })
+      pool.dismissGroupAttention(group.id, [`err:${memB.chatId}:${errB.seq}`])
+      expect(project().members.find(m => m.chatId === memB.chatId)?.errorAcknowledged).toBe(true)
+
+      // A later turn on Member B (`at: t0 + 1`) clears `errorAcknowledged`
+      turnLog.append(memB.chatId, {
+        kind: 'turn',
+        startedAt: t0 + 1,
+        at: t0 + 1,
+        message: '新轮',
+        output: '',
+        stopReason: 'error',
+        freshSession: false,
+      })
+      expect(project().members.find(m => m.chatId === memB.chatId)?.errorAcknowledged).toBeUndefined()
+    } finally {
+      await pool.disposeAll()
+    }
+  })
+
+  it('⑨ D205 L3 · dismiss-all with >64 active alerts chunks disk persistence and matches returned dismissedIds across restart', async () => {
+    const dir = makeTempDir('d205-l3-batch-')
+    const pool = makeFakePool(dir)
+    try {
+      const group = pool.createGroup({ name: '大群告警', defaultCwd: dir })
+      const log = (pool as unknown as { groupLog: GroupRoomLog }).groupLog
+      const now = Date.now()
+      const chatIds: string[] = []
+      const post = log.append(group.id, { kind: 'post', author: 'user', at: now - 10_000, text: '群发', mentions: [] })
+
+      for (let i = 0; i < 68; i += 1) {
+        const bot = pool.createBot({ name: `Bot-${i}`, purpose: '压测', defaultCwd: dir })
+        const mem = await pool.addGroupBot(group.id, bot.id)
+        chatIds.push(mem.chatId)
+        log.append(group.id, {
+          kind: 'reply',
+          at: now - 5_000 + i,
+          inReplyToSeq: post.seq,
+          chatId: mem.chatId,
+          authorName: `Bot-${i}`,
+          cwd: dir,
+          turnSeq: 1,
+          stopReason: 'error',
+          output: '',
+          error: 'quota',
+        })
+      }
+
+      expect(pool.getGroupDomain(group.id).attentionNotices).toHaveLength(68)
+      const res = pool.dismissGroupAttention(group.id)
+      expect(res.dismissedIds).toHaveLength(68)
+      expect(pool.getGroupDomain(group.id).attentionNotices).toHaveLength(0)
+
+      // Restart pool from disk -> ALL 68 dismissals survived (not silently truncated at 64!)
+      const pool2 = makeFakePool(dir)
+      try {
+        expect(pool2.getGroupDomain(group.id).attentionNotices).toHaveLength(0)
+        const projected = pool2.projectGroup(pool2.listGroups().find(g => g.id === group.id)!)
+        expect(projected.attentionCount ?? 0).toBe(0)
+        expect(projected.members.every(m => m.errorAcknowledged === true)).toBe(true)
+      } finally {
+        await pool2.disposeAll()
+      }
+    } finally {
+      await pool.disposeAll()
+    }
+  })
+
+  it('⑩ D205 L4-b + L4-c · groupEqual detects errorAcknowledged flip & workbenchDismissGroupAttention enforces owner-only auth', async () => {
+    // L4-b: groupEqual MUST return false when `errorAcknowledged` toggles
+    const baseGroup: PanelGroupRecord = {
+      id: 'grp-eq',
+      name: '比对组',
+      defaultCwd: '/tmp/ws',
+      hostChatId: 'c1',
+      members: [{ chatId: 'c1', displayName: '甲' }],
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const ackedGroup: PanelGroupRecord = {
+      ...baseGroup,
+      members: [{ chatId: 'c1', displayName: '甲', errorAcknowledged: true }],
+    }
+    expect(groupEqual(baseGroup, ackedGroup)).toBe(false)
+    expect(groupEqual(ackedGroup, { ...ackedGroup, members: [{ chatId: 'c1', displayName: '甲', errorAcknowledged: true }] })).toBe(true)
+
+    // L4-c: Panel RPC `workbenchDismissGroupAttention` denies non-owner principal and allows owner
+    const dir = makeTempDir('d205-l4c-auth-')
+    const pool = makeFakePool(dir)
+    try {
+      const botA = pool.createBot({ name: '鉴权Bot', purpose: '测试', defaultCwd: dir })
+      const group = pool.createGroup({ name: '鉴权群', defaultCwd: dir })
+      const memA = await pool.addGroupBot(group.id, botA.id)
+      const log = (pool as unknown as { groupLog: GroupRoomLog }).groupLog
+      const post = log.append(group.id, { kind: 'post', author: 'user', at: 1000, text: 'hi', mentions: [memA.chatId] })
+      const err = log.append(group.id, {
+        kind: 'reply',
+        at: 2000,
+        inReplyToSeq: post.seq,
+        chatId: memA.chatId,
+        authorName: '鉴权Bot',
+        cwd: dir,
+        turnSeq: 1,
+        stopReason: 'error',
+        output: '',
+        error: 'quota',
+      })
+
+      let principalKind: string = 'viewer'
+      const ctx = new Context()
+      Object.defineProperty(ctx, 'invocation', {
+        get: () => ({ peer: { principal: { kind: principalKind } } }),
+        configurable: true,
+      })
+      const panel = new AcpResumePanelService(ctx, pool)
+
+      // Non-owner rejected & zero persistence written
+      expect(() => panel.workbenchDismissGroupAttention(group.id, [`err:${memA.chatId}:${err.seq}`])).toThrow()
+      expect(log.read(group.id).some(e => e.kind === 'attention-dismissed')).toBe(false)
+
+      // Owner succeeds
+      principalKind = 'owner'
+      const ok = panel.workbenchDismissGroupAttention(group.id, [`err:${memA.chatId}:${err.seq}`])
+      expect(ok.dismissedIds).toEqual([`err:${memA.chatId}:${err.seq}`])
+      expect(log.read(group.id).some(e => e.kind === 'attention-dismissed')).toBe(true)
+    } finally {
+      await pool.disposeAll()
+    }
   })
 })

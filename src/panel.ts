@@ -24,7 +24,7 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type { BackendStatusService, BackendStatusSnapshot } from './backend-status.js'
 import { AcpConnectionError, AcpSteerUnsupportedError } from './connection.js'
 import { classifyStartErrorDetails, sanitizeStartErrorDetail, type StartErrorDetails } from './start-error.js'
-import { classifyFailure, isAuthFailure, type FailureKind } from './failure-class.js'
+import type { FailureKind } from './failure-class.js'
 import { openOrRevealHostPath, readWorkbenchFile, resolveWorkbenchPath, WorkbenchFileReadError, type WorkbenchFileErrorCode, type WorkbenchFilePreviewResult, type WorkbenchPathShell } from './workbench-file-reader.js'
 import type { LiveFrame } from './live-buffer.js'
 import type { BackendSelectableOptions, ChatOptions } from './chat-options.js'
@@ -1286,39 +1286,14 @@ export class AcpResumePanelService extends TypertRemoteService {
       ...(afterSeq === undefined ? {} : { afterSeq }),
       ...(limit === undefined ? {} : { limit }),
     }).filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated' && entry.kind !== 'user-ask' && entry.kind !== 'attention-dismissed')
-    // F01: Classify generic `turn-failed` / `error` replies when the underlying backend or recent reconnect-failed event
-    // proves authentication is required (or quota / upstream-unavailable) without echoing raw backend text (D31).
-    let chatsById: Map<string, PooledChatInfo> | undefined
+    // F01 / D204: Delegate generic `turn-failed` / `error` reply classification to the single-source pool helper
+    // shared with `projectGroupAttentionNotices` so left stream cards and right-rail "需要你知道" stay 1:1 aligned.
     const backendSnapshot = this.backendStatus?.snapshot()
     const entries = rawEntries.map((entry): GroupRoomEntry => {
       if (entry.kind !== 'reply' || entry.stopReason !== 'error') return entry
       if (entry.error !== undefined && entry.error !== 'turn-failed' && entry.error !== 'error') return entry
-      if (chatsById === undefined) {
-        chatsById = new Map(this.pool.listChats().map(c => [c.chatId, c]))
-      }
-      const chat = chatsById.get(entry.chatId)
-      let classified: FailureKind | 'auth-required' | undefined
-      if (chat !== undefined && backendSnapshot !== undefined) {
-        const status = backendSnapshot.backends.find(b => b.id === chat.backend)
-        if (status !== undefined && (status.readiness === 'needs-login' || status.reason === 'login-required')) {
-          classified = 'auth-required'
-        }
-      }
-      if (classified === undefined && chat !== undefined) {
-        const recent = this.pool.turnEntries(entry.chatId)
-        for (let i = recent.length - 1; i >= 0; i -= 1) {
-          const ev = recent[i]!
-          if (ev.kind === 'event' && ev.event === 'reconnect-failed' && Math.abs(ev.at - entry.at) <= 15_000) {
-            if (isAuthFailure({ message: ev.error })) {
-              classified = 'auth-required'
-              break
-            }
-            classified = classifyFailure({ message: ev.error })
-            if (classified !== undefined) break
-          }
-        }
-      }
-      return classified === undefined ? entry : { ...entry, error: classified }
+      const refined = this.pool.classifyGroupReplyFailure(entry, backendSnapshot)
+      return refined === entry.error || refined === 'execution-failed' ? entry : { ...entry, error: refined }
     })
     const queuedSends = this.pool.listGroupQueuedSends?.(groupId) ?? []
     const queuedDrops = this.pool.listGroupQueuedDrops?.(groupId) ?? []
