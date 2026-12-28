@@ -1285,7 +1285,7 @@ export class AcpResumePanelService extends TypertRemoteService {
     const rawEntries = this.pool.readGroupPosts(groupId, {
       ...(afterSeq === undefined ? {} : { afterSeq }),
       ...(limit === undefined ? {} : { limit }),
-    }).filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated' && entry.kind !== 'user-ask')
+    }).filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated' && entry.kind !== 'user-ask' && entry.kind !== 'attention-dismissed')
     // F01: Classify generic `turn-failed` / `error` replies when the underlying backend or recent reconnect-failed event
     // proves authentication is required (or quota / upstream-unavailable) without echoing raw backend text (D31).
     let chatsById: Map<string, PooledChatInfo> | undefined
@@ -1839,6 +1839,26 @@ export class AcpResumePanelService extends TypertRemoteService {
         })
       }
       throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not ignore handoff', {})
+    }
+  }
+
+  /** Persist human acknowledgment ("知道了" / "全部知道了") for Tier-2 group attention notices (owner-only, D204). */
+  @Remote
+  workbenchDismissGroupAttention(
+    groupId: string,
+    noticeIds?: readonly string[],
+  ): { readonly dismissedIds: readonly string[] } {
+    this.requireOwnerPrincipal()
+    if (typeof groupId !== 'string' || groupId.trim() === '') {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: groupId must be a non-empty string', {})
+    }
+    if (noticeIds !== undefined && (!Array.isArray(noticeIds) || noticeIds.some(id => typeof id !== 'string'))) {
+      throw new RemoteError('gateway/bad-request', 'acp-resume: noticeIds must be an array of strings', {})
+    }
+    try {
+      return this.pool.dismissGroupAttention(groupId.trim(), noticeIds)
+    } catch (error: unknown) {
+      throw new RemoteError('gateway/bad-request', error instanceof Error ? error.message : 'could not dismiss attention notice', {})
     }
   }
 

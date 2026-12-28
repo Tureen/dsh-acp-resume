@@ -668,6 +668,16 @@ export function apply(ctx: Context): void {
           void room?.refresh()
           void room?.domain?.refresh()
         },
+        dismissGroupAttention: async (groupId, noticeIds) => {
+          await callPanel(scope.connection.rpc, 'workbenchDismissGroupAttention', {
+            groupId,
+            ...(noticeIds === undefined ? {} : { noticeIds }),
+          })
+          void workbenchState.refresh()
+          const room = groupRooms.get(groupId)
+          void room?.refresh()
+          void room?.domain?.refresh()
+        },
         replyGroupUserAsk: async (groupId, askId, text, chosenOption, viaFocus) => {
           await callPanel(scope.connection.rpc, 'workbenchReplyUserAsk', {
             groupId,

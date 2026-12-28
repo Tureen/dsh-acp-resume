@@ -183,23 +183,16 @@ const FOCUS_SWITCHER_TRIGGER_DATA: Readonly<Record<string, string>> = { 'data-fo
 const FOCUS_SWITCHER_MENU_DATA: Readonly<Record<string, string>> = { 'data-focus-member-switcher-menu': '' }
 
 /**
- * Order Group Room header members: running members first, then unread completed members (D156),
- * followed by remaining members (preserving join order within each bucket) — 2.1.2 B / 2.1.9 D156.
+ * Preserve fixed Group Room member join order in the top bar (D204-B, 2.4.2):
+ * clicking an unread green chip or completing a turn never teleports chips under the cursor;
+ * running / unread states remain visible via chip border/styling and the `成员 N ▾` aggregate trigger.
  */
 export function orderRoomHeaderMembers<T>(
   members: readonly T[],
-  isRunning: (member: T) => boolean,
-  isUnread?: (member: T) => boolean,
+  _isRunning?: (member: T) => boolean,
+  _isUnread?: (member: T) => boolean,
 ): readonly T[] {
-  const running: T[] = []
-  const unread: T[] = []
-  const idle: T[] = []
-  for (const m of members) {
-    if (isRunning(m)) running.push(m)
-    else if (isUnread?.(m) === true) unread.push(m)
-    else idle.push(m)
-  }
-  return [...running, ...unread, ...idle]
+  return [...members]
 }
 
 /**
@@ -366,11 +359,17 @@ export interface ResolvedRoomMember {
   readonly cwd: string
   readonly roleHint?: string
   readonly backendDisplay?: string
+  readonly errorAcknowledged?: true
   readonly chat: PanelChat
 }
 
-function avatarBadgeForMember(chat: PanelChat, optimisticPending: boolean): BotAvatarBadgeKind {
+function avatarBadgeForMember(
+  chat: PanelChat,
+  optimisticPending: boolean,
+  errorAcknowledged?: boolean,
+): BotAvatarBadgeKind {
   if (chat.inFlight !== undefined || optimisticPending) return 'running'
+  if (errorAcknowledged === true) return 'idle'
   const dot = chatDotState(chat)
   if (dot === 'error') return 'error'
   if (dot === 'warning') return 'needs-you'
@@ -4693,6 +4692,8 @@ export interface GroupRoomViewProps {
   }) => Promise<{ readonly alreadyApproved: boolean; readonly noOp?: boolean }>
   /** Persist an `ignored` decision for a pending handoff (D116 #18). */
   readonly onIgnoreHandoff?: (groupId: string, handoffId: string) => Promise<void>
+  /** Dismiss Tier-2 alert notices in "需要你知道" and clear acknowledged error dots (D204). */
+  readonly onDismissAttention?: (groupId: string, noticeIds?: readonly string[]) => Promise<void>
   /** D151: Reply to a pending `ask_user` prompt via quick option button or quoted reply. */
   readonly onReplyUserAsk?: (
     askId: string,
@@ -4881,6 +4882,7 @@ export function GroupRoomView({
   onResetSession,
   onApproveHandoff,
   onIgnoreHandoff,
+  onDismissAttention,
   onReplyUserAsk,
   onDismissUserAsk,
   onWakeTaskMember,
@@ -5043,6 +5045,7 @@ export function GroupRoomView({
         cwd: chat.cwd,
         ...(m.roleHint === undefined ? {} : { roleHint: m.roleHint }),
         ...(chat.backendDisplay === undefined ? {} : { backendDisplay: chat.backendDisplay }),
+        ...(m.errorAcknowledged === true ? { errorAcknowledged: true as const } : {}),
         chat,
       })
     }
@@ -5401,7 +5404,7 @@ export function GroupRoomView({
       m.chatId,
       {
         ...(m.avatar === undefined ? {} : { avatar: m.avatar }),
-        badge: avatarBadgeForMember(m.chat, optimisticPending.has(m.chatId)),
+        badge: avatarBadgeForMember(m.chat, optimisticPending.has(m.chatId), m.errorAcknowledged),
       },
     ])),
     [members, optimisticPending],
@@ -7803,6 +7806,14 @@ export function GroupRoomView({
     }
   }, [activeGroup.id, onIgnoreHandoff, onRefreshGroup, source, t])
 
+  const handleDismissAttention = useCallback(async (noticeIds?: readonly string[]) => {
+    if (onDismissAttention === undefined) return
+    await onDismissAttention(activeGroup.id, noticeIds)
+    void source.refresh()
+    void source.domain?.refresh()
+    onRefreshGroup?.()
+  }, [activeGroup.id, onDismissAttention, onRefreshGroup, source])
+
   const pendingUserAsks = useMemo(
     () => (domainSnapshot.userAsks ?? snapshot.userAsks ?? []).filter(a => a.state === 'pending'),
     [domainSnapshot.userAsks, snapshot.userAsks],
@@ -8298,7 +8309,7 @@ export function GroupRoomView({
   const roomMenuItems = useMemo<readonly GroupMemberMenuItem[]>(
     () => members.map(m => {
       const isRunning = m.chat.inFlight !== undefined || optimisticPending.has(m.chatId)
-      const badge = avatarBadgeForMember(m.chat, optimisticPending.has(m.chatId))
+      const badge = avatarBadgeForMember(m.chat, optimisticPending.has(m.chatId), m.errorAcknowledged)
       return {
         chatId: m.chatId,
         botId: m.botId,
@@ -8371,7 +8382,7 @@ export function GroupRoomView({
                         name={focusedMember.name}
                         avatar={focusedMember.avatar}
                         size={20}
-                        badge={avatarBadgeForMember(focusedMember.chat, optimisticPending.has(focusedMember.chatId))}
+                        badge={avatarBadgeForMember(focusedMember.chat, optimisticPending.has(focusedMember.chatId), focusedMember.errorAcknowledged)}
                         still
                       />
                       <h2 style={styles.heading} data-room-title="">{focusedMember.name}</h2>
@@ -8389,7 +8400,7 @@ export function GroupRoomView({
                     name={focusedMember.name}
                     avatar={focusedMember.avatar}
                     size={20}
-                    badge={avatarBadgeForMember(focusedMember.chat, optimisticPending.has(focusedMember.chatId))}
+                    badge={avatarBadgeForMember(focusedMember.chat, optimisticPending.has(focusedMember.chatId), focusedMember.errorAcknowledged)}
                     still
                   />
                   <h2 style={styles.heading} title={focusedMember.name} data-room-title="">{focusedMember.name}</h2>
@@ -8529,7 +8540,7 @@ export function GroupRoomView({
             data-room-members-overflow-count={overflowHeaderCount > 0 ? String(overflowHeaderCount) : undefined}
           >
             {visibleHeaderMembers.map(member => {
-              const memberBadge = avatarBadgeForMember(member.chat, optimisticPending.has(member.chatId))
+              const memberBadge = avatarBadgeForMember(member.chat, optimisticPending.has(member.chatId), member.errorAcknowledged)
               // D144: Individual top-bar member chips carry ZERO running dot/animation; avatar is just an avatar.
               const chipBadge = memberBadge === 'running' ? 'idle' : memberBadge
               const shortCwd = shortenDisplayPath(member.cwd)
@@ -8971,7 +8982,7 @@ export function GroupRoomView({
                         name={member.name}
                         avatar={member.avatar}
                         size={18}
-                        badge={avatarBadgeForMember(member.chat, optimisticPending.has(member.chatId))}
+                        badge={avatarBadgeForMember(member.chat, optimisticPending.has(member.chatId), member.errorAcknowledged)}
                         still
                       />
                       <span style={styles.mentionOptionName}>@{member.name}</span>
@@ -9497,6 +9508,7 @@ export function GroupRoomView({
             onApproveTaskHandoff={onApproveHandoff === undefined ? undefined : handleApproveTaskHandoff}
             onApprovePendingHandoff={onApproveHandoff === undefined ? undefined : handleApprovePendingHandoff}
             onIgnorePendingHandoff={onIgnoreHandoff === undefined ? undefined : handleIgnorePendingHandoff}
+            onDismissAttention={onDismissAttention === undefined ? undefined : handleDismissAttention}
             onReplyUserAsk={onReplyUserAsk === undefined ? undefined : (askId, text, chosenOption) => handleReplyUserAsk(askId, text, chosenOption, focusedMember !== undefined)}
             onFocusReplyUserAsk={handleFocusReplyUserAsk}
             onDismissUserAsk={onDismissUserAsk === undefined ? undefined : handleDismissUserAsk}

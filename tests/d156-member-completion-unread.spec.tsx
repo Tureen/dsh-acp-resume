@@ -353,8 +353,8 @@ describe('D156 · Member-Level Completion Unread State', () => {
     expect(onOpenChat).toHaveBeenCalledWith('chat-2')
   })
 
-  it('③ Ordering puts Running -> Unread -> Idle; `成员 N ▾` blue running overrides green unread; menu row labels unread as 「新回复」', async () => {
-    // Pure ordering check: running (chat-3) -> unread (chat-2) -> idle (chat-1)
+  it('③ Ordering preserves fixed join order (D204-B); `成员 N ▾` blue running overrides green unread; menu row labels unread as 「新回复」', async () => {
+    // Pure ordering check (D204-B): fixed join order regardless of running/unread
     const ordered = (orderRoomHeaderMembers as unknown as (
       items: readonly { id: string; r: boolean; u: boolean }[],
       isR: (m: { id: string; r: boolean; u: boolean }) => boolean,
@@ -368,7 +368,7 @@ describe('D156 · Member-Level Completion Unread State', () => {
       m => m.r,
       m => m.u,
     )
-    expect(ordered.map(m => m.id)).toEqual(['chat-3', 'chat-2', 'chat-1'])
+    expect(ordered.map(m => m.id)).toEqual(['chat-1', 'chat-2', 'chat-3'])
 
     // Render with chat-3 running AND chat-2 unread off-screen: `成员 3 ▾` MUST be blue running (NOT green), menu row for chat-2 shows 「新回复」!
     const memberKey = (groupSeenStorage as Record<string, unknown>)['GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY'] as string

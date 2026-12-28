@@ -228,6 +228,8 @@ export interface GroupMember {
   readonly joinDisposition?: GroupJoinDisposition
   /** Why a new session was created instead of taking over an existing one (D164, D6 additive). */
   readonly joinSkipReason?: GroupJoinSkipReason
+  /** Server-computed projection: true when the member's latest failure has been explicitly acknowledged via "知道了" (D204; never persisted to `registry.json`). */
+  readonly errorAcknowledged?: true
 }
 
 /** Reserved per-pair approval policy mode for Bot-to-Bot handoffs (D132; 2.1.3 reserves schema, 2.2/2.3/2.4 wires policy UI & executor). */
@@ -902,6 +904,27 @@ export interface GroupSystemNotice {
   readonly handoffChain?: readonly string[]
 }
 
+/** Internal event-sourced acknowledgment of Tier-2 attention notice IDs (D204, 2.4.2; never shown in chat stream or MCP room history). */
+export interface GroupAttentionDismissedEvent {
+  readonly seq: number
+  readonly kind: 'attention-dismissed'
+  readonly at: number
+  /** Exact Tier-2 attention notice IDs dismissed by the human user (e.g. `err:<chatId>:<seq>`). */
+  readonly noticeIds: readonly string[]
+}
+
+/** Collect all Tier-2 attention notice IDs previously dismissed by the human user in a group log (D204). */
+export function collectDismissedAttentionIds(entries: readonly GroupRoomEntry[]): ReadonlySet<string> {
+  const out = new Set<string>()
+  for (const entry of entries) {
+    if (entry.kind !== 'attention-dismissed') continue
+    for (const id of entry.noticeIds) {
+      if (id !== '') out.add(id)
+    }
+  }
+  return out
+}
+
 /** One persisted line in `groups/<groupId>.jsonl`. */
 export type GroupRoomEntry =
   | GroupUserPost
@@ -910,8 +933,9 @@ export type GroupRoomEntry =
   | GroupHandoffEvent
   | GroupHandoffMigratedEvent
   | GroupUserAskEvent
+  | GroupAttentionDismissedEvent
 
-/** Input shape for creating a new GroupUserPost, GroupReplyPost, GroupSystemNotice, GroupHandoffEvent, GroupHandoffMigratedEvent, or GroupUserAskEvent (seq assigned by store). */
+/** Input shape for creating a new GroupRoomEntry (seq assigned by store). */
 export type NewGroupRoomEntry =
   | Omit<GroupUserPost, 'seq'>
   | Omit<GroupReplyPost, 'seq'>
@@ -919,6 +943,7 @@ export type NewGroupRoomEntry =
   | Omit<GroupHandoffEvent, 'seq'>
   | Omit<GroupHandoffMigratedEvent, 'seq'>
   | Omit<GroupUserAskEvent, 'seq'>
+  | Omit<GroupAttentionDismissedEvent, 'seq'>
 
 /** Read-only summary of a group peer returned by `list_group_peers`. */
 export interface GroupPeerSnapshot {
@@ -1619,7 +1644,7 @@ export function buildGroupRoomDeltaResource(options: {
         ...(entry.summary === undefined ? {} : { summary: entry.summary }),
       }
     }
-    if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated' || entry.kind === 'user-ask') {
+    if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated' || entry.kind === 'user-ask' || entry.kind === 'attention-dismissed') {
       return { seq: entry.seq, kind: entry.kind, at: entry.at }
     }
     return {
@@ -1635,7 +1660,7 @@ export function buildGroupRoomDeltaResource(options: {
     }
   }
 
-  const visibleDeltaPosts = options.deltaPosts.filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated' && entry.kind !== 'user-ask')
+  const visibleDeltaPosts = options.deltaPosts.filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated' && entry.kind !== 'user-ask' && entry.kind !== 'attention-dismissed')
   const serializedAll = visibleDeltaPosts.map(serializePost)
   const chosen: Record<string, unknown>[] = []
   let truncated = false
@@ -2957,6 +2982,15 @@ export class GroupRoomLog {
             ...(draft.resolvedBy === 'user' ? { resolvedBy: 'user' as const } : {}),
             ...(draft.reason === undefined ? {} : { reason: draft.reason }),
           }
+      : draft.kind === 'attention-dismissed'
+        ? {
+            seq: nextSeq,
+            kind: 'attention-dismissed',
+            at: draft.at,
+            noticeIds: [...new Set(draft.noticeIds.map(id => id.trim()).filter(id => id !== ''))]
+              .slice(0, 64)
+              .map(id => clipChars(id, 160)),
+          }
       : draft.kind === 'system'
         ? {
             seq: nextSeq,
@@ -4233,6 +4267,21 @@ function parseGroupRoomEntry(raw: Record<string, unknown>): GroupRoomEntry | und
       ...(reason === undefined ? {} : { reason }),
     }
   }
+  if (raw['kind'] === 'attention-dismissed') {
+    if (!Array.isArray(raw['noticeIds'])) return undefined
+    const noticeIds = [...new Set(
+      raw['noticeIds']
+        .filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+        .map(id => id.trim()),
+    )].slice(0, 64)
+    if (noticeIds.length === 0) return undefined
+    return {
+      seq: raw['seq'],
+      kind: 'attention-dismissed',
+      at: raw['at'],
+      noticeIds,
+    }
+  }
   if (raw['kind'] === 'system') {
     const ev = raw['event']
     if (
@@ -4561,7 +4610,7 @@ export function formatReadRoomPosts(
   const afterSeq = parseOptionalAfterSeq(args)
   const beforeSeq = parseOptionalBeforeSeq(args)
   const limit = parsePositiveLimit(args, GROUP_POSTS_DEFAULT_LIMIT, GROUP_POSTS_MAX_LIMIT)
-  let filtered = snapshot.roomPosts.filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated' && entry.kind !== 'user-ask')
+  let filtered = snapshot.roomPosts.filter(entry => entry.kind !== 'handoff' && entry.kind !== 'handoff-migrated' && entry.kind !== 'user-ask' && entry.kind !== 'attention-dismissed')
   if (afterSeq !== undefined) {
     filtered = filtered.filter(entry => entry.seq > afterSeq)
   }
@@ -4633,7 +4682,7 @@ export function formatReadRoomPosts(
         ...(entry.summary === undefined ? {} : { summary: entry.summary }),
       }
     }
-    if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated' || entry.kind === 'user-ask') {
+    if (entry.kind === 'handoff' || entry.kind === 'handoff-migrated' || entry.kind === 'user-ask' || entry.kind === 'attention-dismissed') {
       return { seq: entry.seq, kind: entry.kind, at: entry.at }
     }
     const { summary, truncated: summaryTruncated } = summarizeRoomReplyFirstParagraph(entry.output)
@@ -4817,7 +4866,7 @@ export function formatSearchGroup(snapshot: GroupContextSnapshot, rawArgs: unkno
   const matches: Record<string, unknown>[] = []
   for (let i = snapshot.roomPosts.length - 1; i >= 0 && matches.length < limit; i -= 1) {
     const entry = snapshot.roomPosts[i]!
-    if (entry.kind === 'system' || entry.kind === 'handoff' || entry.kind === 'handoff-migrated' || entry.kind === 'user-ask') continue
+    if (entry.kind === 'system' || entry.kind === 'handoff' || entry.kind === 'handoff-migrated' || entry.kind === 'user-ask' || entry.kind === 'attention-dismissed') continue
     if (entry.kind === 'post' && entry.handoff !== undefined) continue
     const haystack = entry.kind === 'post' ? entry.text : `${entry.authorName}\n${entry.output}`
     if (!haystack.toLowerCase().includes(needle)) continue
