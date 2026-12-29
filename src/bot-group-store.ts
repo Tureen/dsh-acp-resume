@@ -1502,8 +1502,11 @@ export function buildGroupTrustedSummary(options: {
   const pulseLine = pulse === undefined
     ? undefined
     : `Group tasks: ${pulse.blocked} blocked, ${pulse.doing} doing (${pulse.assignedDoing} assigned to you), ${pulse.todo} todo.`
+  const leadSummaryLine = options.hasGroupMcp
+    ? `ACP Group Context: You are a member of group "${options.groupName}" (id: ${options.groupId}). Group MCP tools (${tn('propose_handoff')}, ${tn('ask_user')}, ${tn('list_tasks')}, ${tn('create_task')}, ${tn('update_task')}, ${tn('write_own_board')}, ${tn('write_own_memory')}, ${tn('list_group_peers')}, ${tn('read_room_posts')}, ${tn('read_peer_turns')}, ${tn('search_group')}): ALWAYS call ${tn('propose_handoff')} for teammate handoffs (enables auto-approval), NEVER rely on text @mentions.`
+    : `ACP Group Context: You are a member of group "${options.groupName}" (id: ${options.groupId}).`
   const lines = [
-    `ACP Group Context: You are a member of group "${options.groupName}" (id: ${options.groupId}).`,
+    leadSummaryLine,
     ...(self === undefined ? [] : [`Your identity in this group: ${self.trustedName ?? self.name} (cwd: ${self.cwd}).`]),
     ...(options.defaultCwd === undefined ? [] : [`Group default workspace: ${options.defaultCwd}.`]),
     `Members (${options.peers.length}):`,
@@ -1725,7 +1728,15 @@ function sanitizeTurnHeaderFragment(raw: string, maxChars: number): string {
 }
 
 /**
- * Per-turn trusted header resource injected before user/delta blocks (D116 §3 + D120 + D122 B1).
+ * Concise 1-line recency reminder attached to Codex group turns & handoff wakes when group MCP is live (D208).
+ * Codex 0.170.0 folds MCP servers into deferred tool namespaces and discards `thread/resume` `developerInstructions`,
+ * so long-lived sessions need an explicit pointer to `mcp__dsh_group_context` / `propose_handoff` in recent context.
+ */
+export const CODEX_GROUP_MCP_HANDOFF_REMINDER =
+  'Group MCP reminder: `mcp__dsh_group_context` is attached — when handing off to a teammate (with auto-approval) or asking the user for a decision, load and call `propose_handoff` / `ask_user` from `mcp__dsh_group_context` instead of relying on text @mentions.'
+
+/**
+ * Per-turn trusted header resource injected before user/delta blocks (D116 §3 + D120 + D122 B1 + D208).
  * Keeps ZERO untrusted peer reply text or board prose in the trusted layer: emits only the
  * 1-line integer task pulse plus host-validated `handoffId`, sanitized `fromName`, optional
  * structured `taskId`, and a pointer to the random nonce-fenced untrusted resource block.
@@ -1737,10 +1748,13 @@ export function buildGroupTurnHeaderResource(
   toolNaming?: GroupMcpToolNaming,
   untrustedHandoffsNonce?: string,
   hasGroupMcp = true,
+  codexGroupMcpReminder = false,
 ): AcpContentBlock {
   const lines: string[] = [formatGroupTaskPulseLine(pulse)]
   if (!hasGroupMcp) {
     lines.push('当前会话的群共享域不可用（未挂载群共享域 MCP 工具），请勿尝试调用任何共享域工具。')
+  } else if (codexGroupMcpReminder) {
+    lines.push(CODEX_GROUP_MCP_HANDOFF_REMINDER)
   }
   if (pendingHandoffs !== undefined && pendingHandoffs.length > 0) {
     const claimTool = resolveGroupToolName('claim_handoff', toolNaming)
@@ -1985,6 +1999,7 @@ export function buildGroupHandoffPrompt(options:
       readonly staleWarning?: string
       readonly taskPulse?: GroupTaskPulse
       readonly approvedBy?: 'user' | 'policy'
+      readonly codexGroupMcpReminder?: boolean
     }
   | {
       readonly kind: 'task'
@@ -1997,6 +2012,7 @@ export function buildGroupHandoffPrompt(options:
       readonly staleWarning?: string
       readonly taskPulse?: GroupTaskPulse
       readonly approvedBy?: 'user' | 'policy'
+      readonly codexGroupMcpReminder?: boolean
     }
   | {
       readonly kind: 'proposal'
@@ -2009,6 +2025,7 @@ export function buildGroupHandoffPrompt(options:
       readonly staleWarning?: string
       readonly taskPulse?: GroupTaskPulse
       readonly approvedBy?: 'user' | 'policy'
+      readonly codexGroupMcpReminder?: boolean
     }
 ): string {
   const safetyGuard = options.approvedBy === 'policy'
@@ -2023,6 +2040,9 @@ export function buildGroupHandoffPrompt(options:
   }
   if (options.taskPulse !== undefined) {
     headerLines.push(formatGroupTaskPulseLine(options.taskPulse))
+  }
+  if (options.codexGroupMcpReminder === true) {
+    headerLines.push(CODEX_GROUP_MCP_HANDOFF_REMINDER)
   }
   if (options.staleWarning !== undefined && options.staleWarning !== '') {
     headerLines.push(`STALE WARNING: ${options.staleWarning}`)

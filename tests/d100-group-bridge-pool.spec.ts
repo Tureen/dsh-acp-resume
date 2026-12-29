@@ -529,7 +529,7 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
 
     // Now CodexBot is live WITH group MCP mounted -> adding PeerB keeps the live process and pushes `thread/inject_items`!
     pool.addGroupMember(group.id, chatPeerB.chatId)
-    await waitUntil(() => readFileSync(reqFile, 'utf8').includes('thread/inject_items'))
+    await waitUntil(() => readFileSync(reqFile, 'utf8').includes('PeerB'))
     const rawReqsAfterPeerB = readFileSync(reqFile, 'utf8')
     expect(rawReqsAfterPeerB).toContain('thread/inject_items')
     expect(rawReqsAfterPeerB).toContain('PeerB')

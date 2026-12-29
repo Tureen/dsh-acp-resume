@@ -1733,6 +1733,13 @@ export class AcpSessionPool {
   private readonly dirtyMcpChats = new Set<string>()
   /** Codex group chats whose membership changed while busy; injected via `thread/inject_items` after turn settle (D100 A4). */
   private readonly dirtyCodexContextChats = new Set<string>()
+  /**
+   * Last Codex group developer summary confirmed injected into `chatId` during this pool's lifetime (D208).
+   * Memory only: after DSH restarts or upgrades, the first `thread/resume` sees no entry and injects the
+   * updated group MCP summary via `thread/inject_items`, while subsequent idle reconnects with identical
+   * summary avoid bloating the thread.
+   */
+  private readonly codexInjectedSummaryByChat = new Map<string, string>()
   /** Host-managed `bots/<id>/MEMORY.md` store (D100). */
   private readonly botMemory: BotMemoryStore
   /** Pointer-only `groups/<id>.jsonl` room log (D100). */
@@ -3873,6 +3880,7 @@ export class AcpSessionPool {
     this.groupContextFallbackChats.delete(chatId)
     this.dirtyMcpChats.delete(chatId)
     this.dirtyCodexContextChats.delete(chatId)
+    this.codexInjectedSummaryByChat.delete(chatId)
     this.opts.mainContextBridge?.revoke(chatId)
     if (remainingPeers.length > 0) {
       this.refreshGroupMembersContext(remainingPeers, { revokeNow: false })
@@ -5733,6 +5741,7 @@ export class AcpSessionPool {
         groupToolNamingForCommand(backendSpec.specBase.command),
         pendingHandoffsNonce,
         hasGroupMcp,
+        backendSpec.protocol === 'codex' && hasGroupMcp,
       )
       const pendingHandoffsUntrustedResource = pendingHandoffsNonce === undefined
         ? undefined
@@ -5968,6 +5977,7 @@ export class AcpSessionPool {
       groupToolNamingForCommand(backendSpec.specBase.command),
       pendingHandoffsNonce,
       hasGroupMcp,
+      backendSpec.protocol === 'codex' && hasGroupMcp,
     )
     const pendingHandoffsUntrustedResource = pendingHandoffsNonce === undefined
       ? undefined
@@ -8513,6 +8523,8 @@ export class AcpSessionPool {
       const trustedChainNames = chainInfo.chatIds.length > 0
         ? chainInfo.chatIds.map(id => this.trustedNameForMember(id))
         : chainInfo.names
+      const targetBackendSpec = this.backendFor(targetEntry)
+      const codexGroupMcpReminder = targetBackendSpec.protocol === 'codex' && this.hasLiveGroupMcp(effectiveTargetChatId, targetEntry, groupId)
       const handoffPrompt = sourceReply !== undefined
         ? buildGroupHandoffPrompt({
             kind: 'reply',
@@ -8526,6 +8538,7 @@ export class AcpSessionPool {
             handoffChainNames: trustedChainNames,
             ...(staleWarning === undefined ? {} : { staleWarning }),
             taskPulse,
+            ...(codexGroupMcpReminder ? { codexGroupMcpReminder: true } : {}),
           })
         : attachedTask !== undefined
           ? buildGroupHandoffPrompt({
@@ -8541,6 +8554,7 @@ export class AcpSessionPool {
               handoffChainNames: trustedChainNames,
               ...(staleWarning === undefined ? {} : { staleWarning }),
               taskPulse,
+              ...(codexGroupMcpReminder ? { codexGroupMcpReminder: true } : {}),
             })
           : buildGroupHandoffPrompt({
               kind: 'proposal',
@@ -8552,6 +8566,7 @@ export class AcpSessionPool {
               handoffChainNames: trustedChainNames,
               ...(staleWarning === undefined ? {} : { staleWarning }),
               taskPulse,
+              ...(codexGroupMcpReminder ? { codexGroupMcpReminder: true } : {}),
             })
 
       // D134: Persist approved handoff trace as `kind: 'system'` (NEVER `kind: 'post', author: 'user'`) so
@@ -8831,7 +8846,16 @@ export class AcpSessionPool {
 
     const hasGroupMcp = this.hasLiveGroupMcp(chatId, entry, groupId)
     const taskPulse = this.groupTasks.summarizePulse(groupId, chatId)
-    const turnHeaderResource = buildGroupTurnHeaderResource(groupId, taskPulse, undefined, undefined, undefined, hasGroupMcp)
+    const retryBackendSpec = this.backendFor(entry)
+    const turnHeaderResource = buildGroupTurnHeaderResource(
+      groupId,
+      taskPulse,
+      undefined,
+      undefined,
+      undefined,
+      hasGroupMcp,
+      retryBackendSpec.protocol === 'codex' && hasGroupMcp,
+    )
     const taskSlice = this.groupTasks.buildDeltaSlice(groupId, chatId)
     const boardPreviews = hasGroupMcp
       ? undefined
@@ -9034,7 +9058,11 @@ export class AcpSessionPool {
     if (chat.conn.injectDeveloperContext === undefined || chat.conn.processSettled) return
     const summary = this.codexGroupDeveloperSummary(chatId)
     if (summary === undefined) return
-    void chat.conn.injectDeveloperContext(summary).catch((error: unknown) => { this.report(error) })
+    void chat.conn.injectDeveloperContext(summary).then(() => {
+      this.codexInjectedSummaryByChat.set(chatId, summary)
+    }, (error: unknown) => {
+      this.report(error)
+    })
   }
 
   /** Build Codex developer-role summary for a group member (or departure notice when removed). */
@@ -9066,6 +9094,7 @@ export class AcpSessionPool {
     const revokeNow = options?.revokeNow === true
     if (revokeNow) {
       this.opts.mainContextBridge?.revokeGroup(chatId)
+      this.codexInjectedSummaryByChat.delete(chatId)
     }
     this.groupContextFallbackChats.delete(chatId)
     if (this.starting.has(chatId)) {
@@ -11190,6 +11219,7 @@ export class AcpSessionPool {
     this.groupContextFallbackChats.clear()
     this.dirtyMcpChats.clear()
     this.dirtyCodexContextChats.clear()
+    this.codexInjectedSummaryByChat.clear()
     this.queuedSendsByChat.clear()
     this.queuedDropsByChat.clear()
     this.drainingQueueChats.clear()
@@ -11647,6 +11677,10 @@ export class AcpSessionPool {
       const developerInstructions = (mcpScope?.kind === 'group' || mcpScope?.kind === 'both')
         ? this.codexGroupDeveloperSummary(mcpScope.chatId)
         : undefined
+      const needsResumeDevInject = open.mode === 'load'
+        && mcpScope !== undefined
+        && developerInstructions !== undefined
+        && this.codexInjectedSummaryByChat.get(mcpScope.chatId) !== developerInstructions
       const conn = await openCodexConnection({
         ...base,
         ...(model === undefined ? {} : { codexModel: model }),
@@ -11654,8 +11688,12 @@ export class AcpSessionPool {
         ...(codex.approvalPolicy === undefined ? {} : { approvalPolicy: codex.approvalPolicy }),
         ...(effective.effort === undefined ? {} : { codexEffort: effective.effort }),
         ...(developerInstructions === undefined ? {} : { developerInstructions }),
+        ...(needsResumeDevInject ? { injectDeveloperInstructionsOnResume: true } : {}),
         ...(grants.length === 0 ? {} : { mcpServers: grants.map(g => g.mcpServer) }),
       }, open, signal)
+      if (mcpScope !== undefined && developerInstructions !== undefined) {
+        this.codexInjectedSummaryByChat.set(mcpScope.chatId, developerInstructions)
+      }
       if (mcpScope !== undefined && grants.length > 0) {
         if (wantCompanion) this.mainContextFallbackChats.delete(mcpScope.chatId)
         if (wantGroup) this.groupContextFallbackChats.delete(mcpScope.chatId)
@@ -11873,6 +11911,7 @@ export class AcpSessionPool {
     }
     if (existing?.changing) throw new Error(`chat ${chatId} is changing session settings; try again when it finishes`)
     await this.close(chatId)
+    this.codexInjectedSummaryByChat.delete(chatId)
     const current = this.registry.get(chatId)
     if (current === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
     const now = Date.now()
