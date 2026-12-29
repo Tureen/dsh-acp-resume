@@ -11,8 +11,18 @@
  */
 import { createInterface } from 'node:readline'
 
-const url = process.env['DSH_MAIN_CTX_URL']
-const token = process.env['DSH_MAIN_CTX_TOKEN']
+const SAFE_ENV_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/
+const rawTokenEnvName = process.argv[2]
+const tokenEnvName = rawTokenEnvName !== undefined && SAFE_ENV_NAME_RE.test(rawTokenEnvName)
+  ? rawTokenEnvName
+  : 'DSH_MAIN_CTX_TOKEN'
+const rawUrlEnvName = process.argv[3]
+const urlEnvName = rawUrlEnvName !== undefined && SAFE_ENV_NAME_RE.test(rawUrlEnvName)
+  ? rawUrlEnvName
+  : 'DSH_MAIN_CTX_URL'
+
+const url = process.env[urlEnvName]
+const token = process.env[tokenEnvName]
 const DEFAULT_FETCH_TIMEOUT_MS = 10_000
 const rawTimeout = Number(process.env['DSH_MAIN_CTX_FETCH_TIMEOUT_MS'])
 const fetchTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 50 && rawTimeout <= 60_000

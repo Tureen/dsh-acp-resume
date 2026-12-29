@@ -84,16 +84,17 @@ describe('D171 resolveBackendSteerModeFor (the config path index.ts uses)', () =
     expect(mode('agy', { command: 'agy' }, undefined)).toBeUndefined()
     expect(resolveBackendSteerModeFor('mine', { command: '/opt/bin/my-agent' })).toBeUndefined()
     expect(resolveBackendSteerModeFor('kirokit', { command: '/opt/bin/kirokit' })).toBeUndefined()
-    expect(resolveBackendSteerModeFor('codex', { command: 'codex', protocol: 'codex' })).toBeUndefined()
+    expect(mode('codex', { command: 'codex', protocol: 'codex' })).toBe('ext')
   })
 
-  it('⑤ an explicit steerMode wins over command and version detection; Codex ignores it', () => {
+  it('⑤ an explicit steerMode wins over command and version detection, including Codex (D206)', () => {
     expect(mode('mine', { command: '/opt/bin/my-agent', steerMode: 'ext' })).toBe('ext')
     expect(mode('kiro', { command: 'kiro-cli', steerMode: 'unsupported' })).toBe('unsupported')
     expect(mode('agy', { command: 'agy', steerMode: 'ext' }, '1.0.0')).toBe('ext')
     expect(mode('agy', { command: 'agy', steerMode: 'unsupported' }, '1.6.0')).toBe('unsupported')
     expect(mode('lingee-cli', { command: 'lingee-cli', steerMode: 'prompt-handoff' })).toBe('prompt-handoff')
-    expect(resolveBackendSteerModeFor('codex', { command: 'codex', protocol: 'codex', steerMode: 'ext' })).toBeUndefined()
+    expect(mode('codex', { command: 'codex', protocol: 'codex', steerMode: 'unsupported' })).toBe('unsupported')
+    expect(mode('codex', { command: 'codex', protocol: 'codex', steerMode: 'ext' })).toBe('ext')
   })
 })
 

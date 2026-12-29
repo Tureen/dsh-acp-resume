@@ -54,7 +54,7 @@ The bundle includes the **ACP Resume Docs** skill (`acp-resume-docs`). In standa
 | --- | --- |
 | **kiro-cli** (default) | The bundle runs `kiro-cli acp` with the v3 engine and supports both session recovery across processes and mid-turn instructions. Set `modelSelect: session` with `effort` to choose the reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`). |
 | **Antigravity** (agy) | Connects automatically through `agy acp` and supports session recovery and per-session model and reasoning effort selection. Available effort levels depend on the model. |
-| **Codex** | Uses the private `codex app-server` protocol for session recovery, mid-turn instructions, and per-action approvals, and can be discovered automatically or configured as a named backend. |
+| **Codex** | Uses the private `codex app-server` protocol for session recovery (`thread/resume`), group & companion loopback MCP bridges (including structured auto-handoff), native plain-text mid-turn steering (`turn/steer`), and per-action approvals; can be discovered automatically or configured as a named backend. |
 
 With `discoverBackends` on by default, the plugin checks CLIs on DSH’s `PATH` and at configured paths against the [published version ranges](docs/backend-compatibility.md), then verifies eligible built-in backends. Checks do not create a session or send a prompt; the CLI itself may access the network. Open **Right sidebar → ACP chats** and expand **Backend status** to see versions, readiness, and failure reasons. After a CLI update, sign-in, or default-model change, use **Recheck backends** on the same row without expanding it or restarting DSH. This does not delete chats, sign you out, or change settings.
 

@@ -121,10 +121,13 @@ describe('backendSteerModeFor (D51)', () => {
     expect(resolve('1.4.9')).toBe('unsupported')
   })
 
-  it('returns undefined for codex and custom commands, and for a built-in name used as a codex gateway', () => {
-    expect(backendSteerModeFor('codex', 'codex')).toBeUndefined()
+  it('reports codex as supported on the ext transport (D206) and leaves custom ACP commands undefined', () => {
+    const codexResolve = backendSteerModeFor('codex', 'codex')
+    expect(codexResolve).toBeTypeOf('function')
+    expect(codexResolve!(undefined)).toBe('ext')
+    expect(codexResolve!('0.170.0')).toBe('ext')
     expect(backendSteerModeFor(undefined, 'acp')).toBeUndefined()
-    // `kiro-cli` as the command of a `protocol: codex` backend is a custom Codex gateway, not the CLI.
-    expect(backendSteerModeFor('kiro-cli', 'codex')).toBeUndefined()
+    // Any `protocol: codex` backend speaks native `turn/steer` regardless of command name (D206).
+    expect(backendSteerModeFor('kiro-cli', 'codex')?.(undefined)).toBe('ext')
   })
 })

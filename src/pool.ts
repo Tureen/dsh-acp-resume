@@ -316,8 +316,8 @@ export const STEER_TIMEOUT_MS = 5_000
  */
 export const DEFAULT_STUCK_TURN_MS = 8 * 60_000
 
-/** Reason a send degraded from immediate execution to explicit deferred queue (D168 / 2.3.2). */
-export type QueuedSendReason = 'attachment-steer-unsupported' | 'steer-unsupported' | 'handoff-target-busy'
+/** Reason a send degraded from immediate execution to explicit deferred queue (D168 / 2.3.2 / D207). */
+export type QueuedSendReason = 'attachment-steer-unsupported' | 'steer-unsupported' | 'handoff-target-busy' | 'turn-ended'
 
 /** Reason a chat's queued messages were dropped / circuit-broken instead of auto-dispatched (D168). */
 export type QueuedDropReason = 'turn-error' | 'turn-aborted' | 'member-removed' | 'group-deleted'
@@ -635,7 +635,7 @@ export interface PooledChatInfo {
   readonly groupId?: string
   /** Workbench group display name this ownerless chat currently belongs to (D101-F); memory-only projection from `registry.groups`. */
   readonly groupName?: string
-  /** Workbench group member cannot mount read-only peer MCP tools on this backend (e.g., Codex MVP per D100 probe); memory-only projection. */
+  /** Workbench group member cannot mount read-only peer MCP tools on this backend (rejected/silent-ignore MCP); memory-only projection. */
   readonly groupContextUnavailable?: true
   /** Latest reported context usage for this chat (live or most recent settled turn); memory-only projection (D105). */
   readonly latestUsage?: TurnUsage
@@ -1725,7 +1725,7 @@ export class AcpSessionPool {
   private readonly reconnectOverrides = new Map<string, { readonly model?: string; readonly effort?: string }>()
   /** Companion direct chats whose backend fell back without main-session MCP (D99); memory only, never persisted. */
   private readonly mainContextFallbackChats = new Set<string>()
-  /** Workbench group members whose backend cannot mount group MCP (Codex MVP or rejected mcpServers, D100); memory only. */
+  /** Workbench group members whose backend cannot mount group MCP (rejected mcpServers, D100 / D206); memory only. */
   private readonly groupContextFallbackChats = new Set<string>()
   /** Latest handshake-observed ACP agent capabilities cached per `(backend, variantId)` key (D119); memory only. */
   private readonly observedCapabilitiesByKey = new Map<string, AcpAgentCapabilities>()
@@ -1978,7 +1978,7 @@ export class AcpSessionPool {
 
   /**
    * Honest availability check for D99 companion MCP:
-   * - Explicit fallback (backend rejected `mcpServers` or Codex MVP) -> unavailable immediately.
+   * - Explicit fallback (backend rejected `mcpServers`) -> unavailable immediately.
    * - Live companion chat whose shim has NOT sent MCP `initialize` to the Bridge -> unavailable once
    *   either the async-handshake grace window (`mainContextInitGraceMs`) elapses OR a turn has
    *   settled without `initialize` (avoids false positives on async-init CLIs like kiro-cli while
@@ -2000,14 +2000,12 @@ export class AcpSessionPool {
   }
 
   /**
-   * Honest availability check for D100 group peer-reading tools:
-   * - Codex backend -> unavailable (fail-closed per Step 0 probe; still gets direct room-header & MEMORY.md injection).
-   * - Explicit fallback (backend rejected MCP) -> unavailable.
-   * - Live ACP group member whose shim did not initialize within the grace window or after a turn -> unavailable.
+   * Honest availability check for D100 / D206 group peer-reading & shared-domain tools:
+   * - No bridge or explicit fallback (backend rejected MCP) -> unavailable.
+   * - Live ACP or Codex group member whose shim did not initialize within the grace window or after a turn -> unavailable.
    */
-  private isGroupContextUnavailable(chatId: string, backend: string, groupId: string | undefined, active: boolean, _turnCount?: number): boolean {
+  private isGroupContextUnavailable(chatId: string, _backend: string, groupId: string | undefined, active: boolean, _turnCount?: number): boolean {
     if (groupId === undefined) return false
-    if (this.backends.get(backend)?.protocol === 'codex') return true
     if (this.opts.mainContextBridge === undefined) return true
     if (this.groupContextFallbackChats.has(chatId)) return true
     if (active && this.opts.mainContextBridge.hasTokenKind(chatId, 'group') && !this.opts.mainContextBridge.isInitialized(chatId, 'group')) {
@@ -2023,8 +2021,8 @@ export class AcpSessionPool {
   }
 
   /**
-   * Authoritative per-turn check for whether group shared-domain MCP tools are live for `chatId` (D122 H1):
-   * returns `false` on Codex, `groupContextFallbackChats`, declared `capabilities.mcp === false`, OR
+   * Authoritative per-turn check for whether group shared-domain MCP tools are live for `chatId` (D122 H1 / D206):
+   * returns `false` on `groupContextFallbackChats`, declared `capabilities.mcp === false`, OR
    * confirmed silent-ignore MCP (`isGroupContextUnavailable`: live session past grace / after turn 0 with `!isInitialized`).
    */
   private hasLiveGroupMcp(chatId: string, entry: RegistryEntry, groupId: string): boolean {
@@ -3629,7 +3627,7 @@ export class AcpSessionPool {
       if (!this.supportsFilesFor(entry)) throw new GroupFileUnsupportedBackendError(chatId, backendName, name)
       if (!this.steerSupportsBlocksFor(chatId, backendName)) throw new GroupFileSteerUnsupportedError(chatId, name, backendDisplay)
     }
-    if (this.backendFor(entry).protocol === 'codex' || this.steerSupportFor(chatId, backendName) === 'unsupported') {
+    if (this.steerSupportFor(chatId, backendName) === 'unsupported') {
       throw new AcpSteerUnsupportedError()
     }
     const post = this.groupLog.append(groupId, {
@@ -3661,9 +3659,11 @@ export class AcpSessionPool {
   }
 
   /**
-   * Standalone direct mid-turn send (D173): one bounded steer. `-32601` and other failures throw (the caller queues on
-   * unsupported); with no answer in time the message is queued here, the chat is learned as unsupported, and the queued
-   * copy is withdrawn if the backend accepts late.
+   * Standalone direct mid-turn send (D173 / D207): one bounded steer. `-32601` and unexpected failures throw
+   * (the caller queues on unsupported); when the turn ends right before/during steer (`declined` such as
+   * Codex `-32600` or startup-window cancel, or a turn-ended error) or times out, the message is pushed to
+   * the deferred queue (with microtask drain if the chat is already idle) so the user's message is never
+   * silently dropped. On timeout the queued copy is withdrawn if the backend accepts late.
    */
   async steerDirectBounded(
     chatId: string,
@@ -3673,14 +3673,35 @@ export class AcpSessionPool {
     const hasAttachments = (options.images?.length ?? 0) > 0 || (options.files?.length ?? 0) > 0
     const outcome = await this.boundedSteer(chatId, message, hasAttachments ? options : undefined)
     if (outcome.kind === 'accepted') return { kind: 'steered', result: outcome.result }
-    if (outcome.kind === 'declined') return { kind: 'steered', result: { queued: false } }
+    const enqueueAfterTurn = (reason: QueuedSendReason): QueuedSendSummary => {
+      const item = this.enqueueQueuedSendCore(chatId, message, {
+        ...(options.images === undefined || options.images.length === 0 ? {} : { images: options.images }),
+        ...(options.files === undefined || options.files.length === 0 ? {} : { files: options.files }),
+        reason,
+      }, { allowIdle: true })
+      // The turn may have settled while we waited for the backend; its settle-time drain has already run.
+      const live = this.live.get(chatId)
+      if (live === undefined || (!live.busy && live.closing === undefined)) {
+        queueMicrotask(() => { void this.drainNextQueuedSend(chatId) })
+      }
+      return item
+    }
+    if (outcome.kind === 'declined') {
+      return { kind: 'queued', item: enqueueAfterTurn('turn-ended') }
+    }
     if (outcome.kind === 'unsupported') throw new AcpSteerUnsupportedError()
-    if (outcome.kind === 'error') throw outcome.error
-    const item = this.enqueueQueuedSend(chatId, message, {
-      ...(options.images === undefined || options.images.length === 0 ? {} : { images: options.images }),
-      ...(options.files === undefined || options.files.length === 0 ? {} : { files: options.files }),
-      reason: 'steer-unsupported',
-    })
+    if (outcome.kind === 'error') {
+      const errMsg = toError(outcome.error).message
+      const turnEnded = errMsg.includes('no turn in flight')
+        || errMsg.includes('turn ended before')
+        || errMsg.includes('no Codex turn is in flight')
+        || errMsg.includes('no active turn to steer')
+      if (turnEnded) {
+        return { kind: 'queued', item: enqueueAfterTurn('turn-ended') }
+      }
+      throw outcome.error
+    }
+    const item = enqueueAfterTurn('steer-unsupported')
     this.reconcileLateSteer(chatId, outcome.late, item.id, () => {})
     return { kind: 'queued', item }
   }
@@ -3725,7 +3746,10 @@ export class AcpSessionPool {
     }
     if (outcome.kind === 'error') {
       const message = toError(outcome.error).message
-      const turnEnded = message.includes('no turn in flight') || message.includes('turn ended before')
+      const turnEnded = message.includes('no turn in flight')
+        || message.includes('turn ended before')
+        || message.includes('no Codex turn is in flight')
+        || message.includes('no active turn to steer')
       if (turnEnded) {
         await this.queueInsteadOfSteer(p, mark, 'turn-ended')
         return
@@ -5550,12 +5574,11 @@ export class AcpSessionPool {
       const live = this.live.get(targetChatId)
       if (live === undefined || !live.busy || live.closing !== undefined) continue
       const backendName = this.backendName(entry)
-      const backendSpec = this.backendFor(entry)
       const steerSupport = this.steerSupportFor(targetChatId, backendName)
-      // D173: known-unsupported (Codex, declared, version-gated, or learned for this chat) queues with no post.
-      // Supported AND unknown targets get the post first and a bounded steer after it (see runPostSteer);
+      // D173 / D206: known-unsupported (declared, version-gated, or learned for this chat) queues with no post.
+      // Supported (including Codex native `turn/steer`) AND unknown targets get the post first and a bounded steer after it;
       // ask replies never queue, so an unknown target there still fails closed before anything is written.
-      if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported' || (steerSupport === 'unknown' && !allowQueued)) {
+      if (steerSupport === 'unsupported' || (steerSupport === 'unknown' && !allowQueued)) {
         if (!allowQueued) {
           throw new AcpSteerUnsupportedError()
         }
@@ -6179,12 +6202,29 @@ export class AcpSessionPool {
       readonly reason?: QueuedSendReason
     } = {},
   ): QueuedSendSummary {
+    return this.enqueueQueuedSendCore(chatId, rawText, options, { allowIdle: false })
+  }
+
+  private enqueueQueuedSendCore(
+    chatId: string,
+    rawText: string,
+    options: {
+      readonly groupId?: string
+      readonly viaFocus?: true
+      readonly images?: readonly GroupPostImage[]
+      readonly files?: readonly GroupPostFile[]
+      readonly reason?: QueuedSendReason
+    },
+    mode: { readonly allowIdle: boolean },
+  ): QueuedSendSummary {
     this.assertLive()
     const entry = this.registry.get(chatId)
     if (entry === undefined) throw new Error(`acp-resume: unknown chat ${chatId}`)
-    const live = this.live.get(chatId)
-    if (live === undefined || !live.busy || live.closing !== undefined) {
-      throw new Error(`acp-resume: chat ${chatId} has no turn in flight`)
+    if (!mode.allowIdle) {
+      const live = this.live.get(chatId)
+      if (live === undefined || !live.busy || live.closing !== undefined) {
+        throw new Error(`acp-resume: chat ${chatId} has no turn in flight`)
+      }
     }
     const text = rawText.trim()
     const hasImages = options.images !== undefined && options.images.length > 0
@@ -8957,7 +8997,7 @@ export class AcpSessionPool {
     }
   }
 
-  /** Refresh protocol-level group membership context across all affected ACP & Codex members without interrupting in-flight turns (D100 A4 / Round-2 #3). */
+  /** Refresh protocol-level group membership context across all affected ACP & Codex members without interrupting in-flight turns (D100 A4 / Round-2 #3 / D206). */
   private refreshGroupMembersContext(chatIds: readonly string[], options?: { readonly revokeNow?: boolean }): void {
     const revokeNow = options?.revokeNow === true
     const seen = new Set<string>()
@@ -8967,6 +9007,15 @@ export class AcpSessionPool {
       const entry = this.registry.get(chatId)
       const isCodex = entry !== undefined && this.backends.get(this.backendName(entry))?.protocol === 'codex'
       if (isCodex) {
+        // D206: Removed/dissolved Codex members must immediately revoke their group MCP token and recycle their process;
+        // standalone Codex chats joining a group for the first time also recycle to mount `-c mcp_servers.dsh_group_context.*`.
+        const needsMcpMount = !revokeNow
+          && this.opts.mainContextBridge !== undefined
+          && !this.opts.mainContextBridge.hasTokenKind(chatId, 'group')
+        if (revokeNow || needsMcpMount) {
+          this.scheduleMcpRefresh(chatId, { revokeNow })
+          continue
+        }
         const live = this.live.get(chatId)
         if (live === undefined || live.closing !== undefined) continue
         if (live.busy || this.starting.has(chatId)) {
@@ -8995,13 +9044,15 @@ export class AcpSessionPool {
       return 'ACP Group Context Update: You are no longer a member of any ACP workbench group.'
     }
     const peers = this.buildGroupPeers(group)
+    const hasGroupMcp = this.opts.mainContextBridge !== undefined && !this.groupContextFallbackChats.has(chatId)
     return buildGroupTrustedSummary({
       groupId: group.id,
       groupName: group.name,
       ...(group.defaultCwd === undefined ? {} : { defaultCwd: group.defaultCwd }),
       selfChatId: chatId,
       peers,
-      hasGroupMcp: false,
+      hasGroupMcp,
+      toolNaming: 'bare',
     })
   }
 
@@ -9383,8 +9434,7 @@ export class AcpSessionPool {
           throw new GroupUserAskError('target-busy', `acp-resume: ${targetName} is currently running; wait for the turn to finish before replying`)
         }
         const backendName = this.backendName(targetEntry)
-        const backendSpec = this.backendFor(targetEntry)
-        if (backendSpec.protocol === 'codex' || this.steerSupportFor(existing.fromChatId, backendName) !== 'supported') {
+        if (this.steerSupportFor(existing.fromChatId, backendName) !== 'supported') {
           throw new GroupUserAskError('target-busy', `acp-resume: ${targetName} is currently running and cannot accept live steer; wait for the turn to finish before replying`)
         }
       }
@@ -11525,30 +11575,30 @@ export class AcpSessionPool {
       const wantCompanion = mcpScope !== undefined && (mcpScope.kind === 'companion' || mcpScope.kind === 'both')
       const wantGroup = mcpScope !== undefined && (mcpScope.kind === 'group' || mcpScope.kind === 'both')
       const grants: import('./main-context-bridge.js').MainContextGrant[] = []
-      if (mcpScope !== undefined && this.opts.mainContextBridge !== undefined) {
-        if (wantCompanion) {
-          grants.push(await this.opts.mainContextBridge.issue(mcpScope.chatId, mcpScope.ownerSessionId))
-        }
-        if (wantGroup) {
-          grants.push(await this.opts.mainContextBridge.issueGroup(mcpScope.chatId, {
-            toolNaming: groupToolNamingForCommand(backend.specBase.command),
-          }))
-        }
-      }
-      const mcpOverride = grants.length === 0 ? {} : { mcpServers: grants.map(g => g.mcpServer) }
-      const effortKind = effortKindFor({ protocol: backend.protocol, command: backend.specBase.command, args: backend.rawArgs })
-      const acpSpec: AcpSessionSpec = (!hasLiveDefault && !hasBotOverride)
-        ? { ...base, ...mcpOverride }
-        : {
-            ...base,
-            ...mcpOverride,
-            ...(resolved.useSession ? {
-              ...(effective.model === undefined ? {} : { sessionModel: effective.model }),
-              ...(effective.effort === undefined ? {} : { sessionEffort: effective.effort }),
-              ...(effective.effort === undefined ? {} : { effortOptionId: (effortKind === 'agy' || effortKind === 'lingee') ? 'thought_level' : 'effortLevel' }),
-            } : {}),
-          }
       try {
+        if (mcpScope !== undefined && this.opts.mainContextBridge !== undefined) {
+          if (wantCompanion) {
+            grants.push(await this.opts.mainContextBridge.issue(mcpScope.chatId, mcpScope.ownerSessionId))
+          }
+          if (wantGroup) {
+            grants.push(await this.opts.mainContextBridge.issueGroup(mcpScope.chatId, {
+              toolNaming: groupToolNamingForCommand(backend.specBase.command),
+            }))
+          }
+        }
+        const mcpOverride = grants.length === 0 ? {} : { mcpServers: grants.map(g => g.mcpServer) }
+        const effortKind = effortKindFor({ protocol: backend.protocol, command: backend.specBase.command, args: backend.rawArgs })
+        const acpSpec: AcpSessionSpec = (!hasLiveDefault && !hasBotOverride)
+          ? { ...base, ...mcpOverride }
+          : {
+              ...base,
+              ...mcpOverride,
+              ...(resolved.useSession ? {
+                ...(effective.model === undefined ? {} : { sessionModel: effective.model }),
+                ...(effective.effort === undefined ? {} : { sessionEffort: effective.effort }),
+                ...(effective.effort === undefined ? {} : { effortOptionId: (effortKind === 'agy' || effortKind === 'lingee') ? 'thought_level' : 'effortLevel' }),
+              } : {}),
+            }
         const conn = await openAcpConnection(acpSpec, open, signal)
         if (conn.agentCapabilities !== undefined) {
           this.observedCapabilitiesByKey.set(this.capabilityKey(backend.name, resolved.variant?.id), conn.agentCapabilities)
@@ -11573,26 +11623,50 @@ export class AcpSessionPool {
     }
     const codex = backend.codex
     if (codex === undefined) throw new Error(`acp-resume: missing settings for Codex backend ${backend.name}`)
-    // D99 / D100 MVP: Codex app-server MCP tool calls under `approvalPolicy: never` are unverified/fail-closed; mark honestly unavailable.
-    if (mcpScope !== undefined && this.opts.mainContextBridge !== undefined) {
-      if (mcpScope.kind === 'companion' || mcpScope.kind === 'both') this.mainContextFallbackChats.add(mcpScope.chatId)
-      if (mcpScope.kind === 'group' || mcpScope.kind === 'both') this.groupContextFallbackChats.add(mcpScope.chatId)
-    }
     // Resume preserves the thread model unless explicitly overridden. If D6 replaces
     // a lost thread without an override, app-server uses its own model settings.
     const model = effective.model ?? (source === 'start' ? this.opts.dispatch?.model?.(backend.name) : undefined)
-    if (source === 'start' && backend.automatic && model === undefined) throw new Error(`acp-resume: no usable default model for Codex backend ${backend.name}`)
-    const developerInstructions = open.mode === 'new' && (mcpScope?.kind === 'group' || mcpScope?.kind === 'both')
-      ? this.codexGroupDeveloperSummary(mcpScope.chatId)
-      : undefined
-    return openCodexConnection({
-      ...base,
-      ...(model === undefined ? {} : { codexModel: model }),
-      ...(codex.sandbox === undefined ? {} : { sandbox: codex.sandbox }),
-      ...(codex.approvalPolicy === undefined ? {} : { approvalPolicy: codex.approvalPolicy }),
-      ...(effective.effort === undefined ? {} : { codexEffort: effective.effort }),
-      ...(developerInstructions === undefined ? {} : { developerInstructions }),
-    }, open, signal)
+    if (source === 'start' && backend.automatic && model === undefined) {
+      throw new Error(`acp-resume: no usable default model for Codex backend ${backend.name}`)
+    }
+    // D206 / D207 L2: Mount companion read-only (`dsh_main_session`) and/or group shared-domain (`dsh_group_context`)
+    // loopback stdio MCP shims on Codex via `-c mcp_servers.<name>.*` + `env_vars` (zero token on argv).
+    // Both `issue` and `issueGroup` stay inside `try/catch` so a partial failure always revokes any already-issued token.
+    const wantCompanion = mcpScope !== undefined && (mcpScope.kind === 'companion' || mcpScope.kind === 'both')
+    const wantGroup = mcpScope !== undefined && (mcpScope.kind === 'group' || mcpScope.kind === 'both')
+    const grants: import('./main-context-bridge.js').MainContextGrant[] = []
+    try {
+      if (mcpScope !== undefined && this.opts.mainContextBridge !== undefined) {
+        if (wantCompanion) {
+          grants.push(await this.opts.mainContextBridge.issue(mcpScope.chatId, mcpScope.ownerSessionId))
+        }
+        if (wantGroup) {
+          grants.push(await this.opts.mainContextBridge.issueGroup(mcpScope.chatId, { toolNaming: 'bare' }))
+        }
+      }
+      const developerInstructions = (mcpScope?.kind === 'group' || mcpScope?.kind === 'both')
+        ? this.codexGroupDeveloperSummary(mcpScope.chatId)
+        : undefined
+      const conn = await openCodexConnection({
+        ...base,
+        ...(model === undefined ? {} : { codexModel: model }),
+        ...(codex.sandbox === undefined ? {} : { sandbox: codex.sandbox }),
+        ...(codex.approvalPolicy === undefined ? {} : { approvalPolicy: codex.approvalPolicy }),
+        ...(effective.effort === undefined ? {} : { codexEffort: effective.effort }),
+        ...(developerInstructions === undefined ? {} : { developerInstructions }),
+        ...(grants.length === 0 ? {} : { mcpServers: grants.map(g => g.mcpServer) }),
+      }, open, signal)
+      if (mcpScope !== undefined && grants.length > 0) {
+        if (wantCompanion) this.mainContextFallbackChats.delete(mcpScope.chatId)
+        if (wantGroup) this.groupContextFallbackChats.delete(mcpScope.chatId)
+      }
+      return conn
+    } catch (error: unknown) {
+      if (mcpScope !== undefined && grants.length > 0) {
+        this.opts.mainContextBridge?.revoke(mcpScope.chatId)
+      }
+      throw error
+    }
   }
 
   /**

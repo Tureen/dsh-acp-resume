@@ -149,8 +149,9 @@ export function backendSteerModeFor(
   commandKind: 'kiro-cli' | 'agy' | 'codex' | undefined,
   protocol: 'acp' | 'codex' | undefined,
 ): ((version: string | undefined) => BackendSteerMode | undefined) | undefined {
-  if (protocol !== 'codex' && commandKind === 'kiro-cli') return () => 'ext'
-  if (protocol === 'codex' || commandKind !== 'agy') return undefined
+  if (protocol === 'codex') return () => 'ext'
+  if (commandKind === 'kiro-cli') return () => 'ext'
+  if (commandKind !== 'agy') return undefined
   return (version) => {
     if (version === undefined) return undefined
     return agySupportsSteer(version) ? 'prompt-handoff' : 'unsupported'

@@ -374,13 +374,16 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     }
   })
 
-  it('Control ④ (A3 steer): @ing an in-flight ACP bot steers its active turn instead of opening a new turn; @ing an in-flight Codex bot returns steer-unsupported', async () => {
+  it('Control ④ (A3/D206 steer): @ing an in-flight ACP or Codex bot steers its active turn; @ing an unsupported-steer bot queues (D168)', async () => {
     const dir = makeTempDir('d100-steer-')
     const holdFile = join(dir, 'hold.flag')
     const readyFile = join(dir, 'ready.flag')
     const steerFile = join(dir, 'steers.log')
     const codexHold = join(dir, 'codex-hold.flag')
     const codexReady = join(dir, 'codex-ready.flag')
+    const codexSteerFile = join(dir, 'codex-steers.log')
+    const noSteerHold = join(dir, 'nosteer-hold.flag')
+    const noSteerReady = join(dir, 'nosteer-ready.flag')
     const codexBackend: BackendSpec = {
       name: 'codex',
       description: 'Mock Codex',
@@ -390,13 +393,38 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
         command: process.execPath,
         args: [MOCK_CODEX],
         permission: 'reject',
-        env: { MOCK_PROMPT_HOLD: codexHold, MOCK_READY_FILE: codexReady, MOCK_SESSION_STORE: join(dir, 'codex-threads.json') },
+        env: {
+          MOCK_PROMPT_HOLD: codexHold,
+          MOCK_READY_FILE: codexReady,
+          MOCK_STEER_FILE: codexSteerFile,
+          MOCK_SESSION_STORE: join(dir, 'codex-threads.json'),
+        },
         disposeEofGraceMs: 200,
         disposeGraceMs: 500,
         spawn: nodeSpawn,
       },
     }
-    const { pool } = makePool(dir, new Map([['codex', codexBackend]]), {
+    const noSteerBackend: BackendSpec = {
+      name: 'codex-no-steer',
+      description: 'Mock Codex with steerMode unsupported',
+      protocol: 'codex',
+      steerModeFor: () => 'unsupported',
+      codex: { model: 'gpt-5-codex', sandbox: 'read-only', approvalPolicy: 'never' },
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_CODEX],
+        permission: 'reject',
+        env: {
+          MOCK_PROMPT_HOLD: noSteerHold,
+          MOCK_READY_FILE: noSteerReady,
+          MOCK_SESSION_STORE: join(dir, 'nosteer-threads.json'),
+        },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    }
+    const { pool } = makePool(dir, new Map([['codex', codexBackend], ['codex-no-steer', noSteerBackend]]), {
       MOCK_PROMPT_HOLD: holdFile,
       MOCK_READY_FILE: readyFile,
       MOCK_STEER_FILE: steerFile,
@@ -405,12 +433,14 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
 
     const botKiro = pool.createBot({ name: 'KiroBot', defaultCwd: dir })
     const botCodex = pool.createBot({ name: 'CodexBot', backend: 'codex', defaultCwd: dir })
+    const botNoSteer = pool.createBot({ name: 'NoSteerBot', backend: 'codex-no-steer', defaultCwd: dir })
     const chatKiro = await pool.startBotChat(botKiro.id)
     const chatCodex = await pool.startBotChat(botCodex.id)
+    const chatNoSteer = await pool.startBotChat(botNoSteer.id)
     const group = pool.createGroup({
       name: 'SteerRoom',
       hostChatId: chatKiro.chatId,
-      members: [{ chatId: chatKiro.chatId }, { chatId: chatCodex.chatId }],
+      members: [{ chatId: chatKiro.chatId }, { chatId: chatCodex.chatId }, { chatId: chatNoSteer.chatId }],
     })
     await new Promise(r => setTimeout(r, 80))
 
@@ -430,22 +460,35 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     await Promise.all(firstTurn.wakes)
     expect(pool.turnEntries(chatKiro.chatId).filter(e => e.kind === 'turn')).toHaveLength(1)
 
-    // Hold CodexBot in-flight, then explicitly `@CodexBot` -> D168 degrades unsupported steer into deferred queue (never force-sends)!
+    // Hold CodexBot in-flight, then explicitly `@CodexBot` -> D206 natively steers via `turn/steer`!
     writeFileSync(codexHold, 'hold')
     const codexTurn = pool.postToGroupRoom(group.id, '@CodexBot long codex turn')
     await waitUntil(() => existsSync(codexReady) && pool.chatInfo(chatCodex.chatId)?.inFlight !== undefined)
-    const codexSteer = pool.postToGroupRoom(group.id, '@CodexBot try steer')
-    expect(codexSteer.steeredChatIds).toEqual([])
+    const codexSteer = pool.postToGroupRoom(group.id, '@CodexBot try native steer')
+    expect(codexSteer.steeredChatIds).toEqual([chatCodex.chatId])
     expect(codexSteer.wokenChatIds).toEqual([])
-    expect(codexSteer.queuedChatIds).toEqual([chatCodex.chatId])
-    expect(codexSteer.post).toBeUndefined()
-    // Cancel before releasing hold so the deferred turn doesn't race teardown
-    pool.cancelQueuedSend(chatCodex.chatId, codexSteer.queued[0]!.id)
+    expect(codexSteer.queuedChatIds).toEqual([])
+    expect(codexSteer.post?.steered).toBe(true)
+    await Promise.all(codexSteer.wakes)
+    expect(readFileSync(codexSteerFile, 'utf8')).toContain('try native steer')
     unlinkSync(codexHold)
     await Promise.all(codexTurn.wakes)
+
+    // Hold NoSteerBot (explicit steerMode: unsupported) -> D168 degrades unsupported steer into deferred queue!
+    writeFileSync(noSteerHold, 'hold')
+    const noSteerTurn = pool.postToGroupRoom(group.id, '@NoSteerBot long turn')
+    await waitUntil(() => existsSync(noSteerReady) && pool.chatInfo(chatNoSteer.chatId)?.inFlight !== undefined)
+    const noSteerAttempt = pool.postToGroupRoom(group.id, '@NoSteerBot queued steer')
+    expect(noSteerAttempt.steeredChatIds).toEqual([])
+    expect(noSteerAttempt.wokenChatIds).toEqual([])
+    expect(noSteerAttempt.queuedChatIds).toEqual([chatNoSteer.chatId])
+    expect(noSteerAttempt.post).toBeUndefined()
+    pool.cancelQueuedSend(chatNoSteer.chatId, noSteerAttempt.queued[0]!.id)
+    unlinkSync(noSteerHold)
+    await Promise.all(noSteerTurn.wakes)
   })
 
-  it('Codex group member receives developerInstructions via thread/start and thread/inject_items on member changes', async () => {
+  it('Codex group member mounts MCP & receives developerInstructions via thread/resume on join, and thread/inject_items on subsequent member changes', async () => {
     const dir = makeTempDir('d100-codex-dev-')
     const reqFile = join(dir, 'codex-requests.jsonl')
     const codexBackend: BackendSpec = {
@@ -465,22 +508,31 @@ describe('D100 calibrated bridge, protocol context, Main Bot 5-state routing, st
     }
     const { pool } = makePool(dir, new Map([['codex', codexBackend]]))
     const bot = pool.createBot({ name: 'CodexBot', purpose: 'Reviews diffs', backend: 'codex', defaultCwd: dir })
-    const peer = pool.createBot({ name: 'PeerA', defaultCwd: dir })
+    const peerA = pool.createBot({ name: 'PeerA', defaultCwd: dir })
+    const peerB = pool.createBot({ name: 'PeerB', defaultCwd: dir })
     pool.writeBotMemory(bot.id, 'CODEX_MEMORY_TOKEN')
     const chat = await pool.startBotChat(bot.id)
-    const chatPeer = await pool.startBotChat(peer.id)
+    const chatPeerA = await pool.startBotChat(peerA.id)
+    const chatPeerB = await pool.startBotChat(peerB.id)
     const group = pool.createGroup({ name: 'Mixed', hostChatId: chat.chatId, members: [{ chatId: chat.chatId }] })
 
-    // Add peer while CodexBot is live & idle -> triggers `thread/inject_items` with role: developer!
-    pool.addGroupMember(group.id, chatPeer.chatId)
+    // First join recycles the standalone Codex chat so it reconnects with group MCP + developerInstructions on thread/resume.
+    pool.addGroupMember(group.id, chatPeerA.chatId)
     await new Promise(r => setTimeout(r, 80))
 
-    const wake = pool.postToGroupRoom(group.id, '@CodexBot summarize')
-    await Promise.all(wake.wakes)
-    const rawReqs = readFileSync(reqFile, 'utf8')
-    expect(rawReqs).toContain('thread/inject_items')
-    expect(rawReqs).toContain('PeerA')
-    expect(rawReqs).toContain('CODEX_MEMORY_TOKEN')
+    const wake1 = pool.postToGroupRoom(group.id, '@CodexBot summarize')
+    await Promise.all(wake1.wakes)
+    const rawReqsAfterJoin = readFileSync(reqFile, 'utf8')
+    expect(rawReqsAfterJoin).toContain('thread/resume ')
+    expect(rawReqsAfterJoin).toContain('PeerA')
+    expect(rawReqsAfterJoin).toContain('CODEX_MEMORY_TOKEN')
+
+    // Now CodexBot is live WITH group MCP mounted -> adding PeerB keeps the live process and pushes `thread/inject_items`!
+    pool.addGroupMember(group.id, chatPeerB.chatId)
+    await waitUntil(() => readFileSync(reqFile, 'utf8').includes('thread/inject_items'))
+    const rawReqsAfterPeerB = readFileSync(reqFile, 'utf8')
+    expect(rawReqsAfterPeerB).toContain('thread/inject_items')
+    expect(rawReqsAfterPeerB).toContain('PeerB')
   })
 
   it('panel RPCs enforce owner principal on BOTH read and write workbench RPCs and map host-unavailable to D31 RemoteError', async () => {
