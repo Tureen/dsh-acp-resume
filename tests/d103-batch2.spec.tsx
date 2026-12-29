@@ -576,8 +576,15 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     const wake = pool.postToGroupRoom(group.id, 'Start long codex turn')
     await waitFor(() => { expect(existsSync(readyCodex)).toBe(true) })
 
-    // Unmentioned post while Codex host is running MUST degrade to deferred queue (D168, NOT throw `busy`!).
-    const implicitCodex = pool.postToGroupRoom(group.id, 'Follow up while codex running')
+    // D206: Codex defaults to native `turn/steer`, so the first unmentioned post attempts live steer;
+    // when MOCK_CODEX_STEER_UNSUPPORTED returns -32601, runPostSteer learns unsupported and degrades to queue!
+    const firstImplicitCodex = pool.postToGroupRoom(group.id, 'Follow up while codex running')
+    expect(firstImplicitCodex.steeredChatIds).toEqual([codexChat.chatId])
+    await Promise.all(firstImplicitCodex.wakes)
+    expect(pool.queuedSendsFor(codexChat.chatId)).toHaveLength(1)
+
+    // Subsequent post after learning unsupported queues directly with no premature post (D168/D173, NOT throw `busy`!).
+    const implicitCodex = pool.postToGroupRoom(group.id, 'Second follow up after unsupported learned')
     expect(implicitCodex.queuedChatIds).toEqual([codexChat.chatId])
     expect(implicitCodex.post).toBeUndefined()
     expect(implicitCodex.steeredChatIds).toEqual([])

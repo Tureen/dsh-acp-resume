@@ -134,7 +134,6 @@ export function resolveBackendSteerModeFor(
     readonly steerMode?: BackendSteerMode
   },
 ): ((version: string | undefined) => BackendSteerMode | undefined) | undefined {
-  if (backend.protocol === 'codex') return undefined
   const explicit = backend.steerMode
   if (explicit !== undefined) return () => explicit
   const builtIn = backendSteerModeFor(commandKind(backend.command), backend.protocol)

@@ -2000,14 +2000,12 @@ export class AcpSessionPool {
   }
 
   /**
-   * Honest availability check for D100 group peer-reading tools:
-   * - Codex backend -> unavailable (fail-closed per Step 0 probe; still gets direct room-header & MEMORY.md injection).
-   * - Explicit fallback (backend rejected MCP) -> unavailable.
-   * - Live ACP group member whose shim did not initialize within the grace window or after a turn -> unavailable.
+   * Honest availability check for D100 / D206 group peer-reading & shared-domain tools:
+   * - No bridge or explicit fallback (backend rejected MCP) -> unavailable.
+   * - Live ACP or Codex group member whose shim did not initialize within the grace window or after a turn -> unavailable.
    */
-  private isGroupContextUnavailable(chatId: string, backend: string, groupId: string | undefined, active: boolean, _turnCount?: number): boolean {
+  private isGroupContextUnavailable(chatId: string, _backend: string, groupId: string | undefined, active: boolean, _turnCount?: number): boolean {
     if (groupId === undefined) return false
-    if (this.backends.get(backend)?.protocol === 'codex') return true
     if (this.opts.mainContextBridge === undefined) return true
     if (this.groupContextFallbackChats.has(chatId)) return true
     if (active && this.opts.mainContextBridge.hasTokenKind(chatId, 'group') && !this.opts.mainContextBridge.isInitialized(chatId, 'group')) {
@@ -3629,7 +3627,7 @@ export class AcpSessionPool {
       if (!this.supportsFilesFor(entry)) throw new GroupFileUnsupportedBackendError(chatId, backendName, name)
       if (!this.steerSupportsBlocksFor(chatId, backendName)) throw new GroupFileSteerUnsupportedError(chatId, name, backendDisplay)
     }
-    if (this.backendFor(entry).protocol === 'codex' || this.steerSupportFor(chatId, backendName) === 'unsupported') {
+    if (this.steerSupportFor(chatId, backendName) === 'unsupported') {
       throw new AcpSteerUnsupportedError()
     }
     const post = this.groupLog.append(groupId, {
@@ -3725,7 +3723,10 @@ export class AcpSessionPool {
     }
     if (outcome.kind === 'error') {
       const message = toError(outcome.error).message
-      const turnEnded = message.includes('no turn in flight') || message.includes('turn ended before')
+      const turnEnded = message.includes('no turn in flight')
+        || message.includes('turn ended before')
+        || message.includes('no Codex turn is in flight')
+        || message.includes('no active turn to steer')
       if (turnEnded) {
         await this.queueInsteadOfSteer(p, mark, 'turn-ended')
         return
@@ -5550,12 +5551,11 @@ export class AcpSessionPool {
       const live = this.live.get(targetChatId)
       if (live === undefined || !live.busy || live.closing !== undefined) continue
       const backendName = this.backendName(entry)
-      const backendSpec = this.backendFor(entry)
       const steerSupport = this.steerSupportFor(targetChatId, backendName)
-      // D173: known-unsupported (Codex, declared, version-gated, or learned for this chat) queues with no post.
-      // Supported AND unknown targets get the post first and a bounded steer after it (see runPostSteer);
+      // D173 / D206: known-unsupported (declared, version-gated, or learned for this chat) queues with no post.
+      // Supported (including Codex native `turn/steer`) AND unknown targets get the post first and a bounded steer after it;
       // ask replies never queue, so an unknown target there still fails closed before anything is written.
-      if (backendSpec.protocol === 'codex' || steerSupport === 'unsupported' || (steerSupport === 'unknown' && !allowQueued)) {
+      if (steerSupport === 'unsupported' || (steerSupport === 'unknown' && !allowQueued)) {
         if (!allowQueued) {
           throw new AcpSteerUnsupportedError()
         }
@@ -8957,7 +8957,7 @@ export class AcpSessionPool {
     }
   }
 
-  /** Refresh protocol-level group membership context across all affected ACP & Codex members without interrupting in-flight turns (D100 A4 / Round-2 #3). */
+  /** Refresh protocol-level group membership context across all affected ACP & Codex members without interrupting in-flight turns (D100 A4 / Round-2 #3 / D206). */
   private refreshGroupMembersContext(chatIds: readonly string[], options?: { readonly revokeNow?: boolean }): void {
     const revokeNow = options?.revokeNow === true
     const seen = new Set<string>()
@@ -8967,6 +8967,15 @@ export class AcpSessionPool {
       const entry = this.registry.get(chatId)
       const isCodex = entry !== undefined && this.backends.get(this.backendName(entry))?.protocol === 'codex'
       if (isCodex) {
+        // D206: Removed/dissolved Codex members must immediately revoke their group MCP token and recycle their process;
+        // standalone Codex chats joining a group for the first time also recycle to mount `-c mcp_servers.dsh_group_context.*`.
+        const needsMcpMount = !revokeNow
+          && this.opts.mainContextBridge !== undefined
+          && !this.opts.mainContextBridge.hasTokenKind(chatId, 'group')
+        if (revokeNow || needsMcpMount) {
+          this.scheduleMcpRefresh(chatId, { revokeNow })
+          continue
+        }
         const live = this.live.get(chatId)
         if (live === undefined || live.closing !== undefined) continue
         if (live.busy || this.starting.has(chatId)) {
@@ -8995,13 +9004,15 @@ export class AcpSessionPool {
       return 'ACP Group Context Update: You are no longer a member of any ACP workbench group.'
     }
     const peers = this.buildGroupPeers(group)
+    const hasGroupMcp = this.opts.mainContextBridge !== undefined && !this.groupContextFallbackChats.has(chatId)
     return buildGroupTrustedSummary({
       groupId: group.id,
       groupName: group.name,
       ...(group.defaultCwd === undefined ? {} : { defaultCwd: group.defaultCwd }),
       selfChatId: chatId,
       peers,
-      hasGroupMcp: false,
+      hasGroupMcp,
+      toolNaming: 'bare',
     })
   }
 
@@ -9383,8 +9394,7 @@ export class AcpSessionPool {
           throw new GroupUserAskError('target-busy', `acp-resume: ${targetName} is currently running; wait for the turn to finish before replying`)
         }
         const backendName = this.backendName(targetEntry)
-        const backendSpec = this.backendFor(targetEntry)
-        if (backendSpec.protocol === 'codex' || this.steerSupportFor(existing.fromChatId, backendName) !== 'supported') {
+        if (this.steerSupportFor(existing.fromChatId, backendName) !== 'supported') {
           throw new GroupUserAskError('target-busy', `acp-resume: ${targetName} is currently running and cannot accept live steer; wait for the turn to finish before replying`)
         }
       }
@@ -11573,26 +11583,50 @@ export class AcpSessionPool {
     }
     const codex = backend.codex
     if (codex === undefined) throw new Error(`acp-resume: missing settings for Codex backend ${backend.name}`)
-    // D99 / D100 MVP: Codex app-server MCP tool calls under `approvalPolicy: never` are unverified/fail-closed; mark honestly unavailable.
+    // D206: Mount companion read-only (`dsh_main_session`) and/or group shared-domain (`dsh_group_context`)
+    // loopback stdio MCP shims on Codex via `-c mcp_servers.<name>.*` + `env_vars` (zero token on argv).
+    const wantCompanion = mcpScope !== undefined && (mcpScope.kind === 'companion' || mcpScope.kind === 'both')
+    const wantGroup = mcpScope !== undefined && (mcpScope.kind === 'group' || mcpScope.kind === 'both')
+    const grants: import('./main-context-bridge.js').MainContextGrant[] = []
     if (mcpScope !== undefined && this.opts.mainContextBridge !== undefined) {
-      if (mcpScope.kind === 'companion' || mcpScope.kind === 'both') this.mainContextFallbackChats.add(mcpScope.chatId)
-      if (mcpScope.kind === 'group' || mcpScope.kind === 'both') this.groupContextFallbackChats.add(mcpScope.chatId)
+      if (wantCompanion) {
+        grants.push(await this.opts.mainContextBridge.issue(mcpScope.chatId, mcpScope.ownerSessionId))
+      }
+      if (wantGroup) {
+        grants.push(await this.opts.mainContextBridge.issueGroup(mcpScope.chatId, { toolNaming: 'bare' }))
+      }
     }
     // Resume preserves the thread model unless explicitly overridden. If D6 replaces
     // a lost thread without an override, app-server uses its own model settings.
     const model = effective.model ?? (source === 'start' ? this.opts.dispatch?.model?.(backend.name) : undefined)
-    if (source === 'start' && backend.automatic && model === undefined) throw new Error(`acp-resume: no usable default model for Codex backend ${backend.name}`)
-    const developerInstructions = open.mode === 'new' && (mcpScope?.kind === 'group' || mcpScope?.kind === 'both')
+    if (source === 'start' && backend.automatic && model === undefined) {
+      if (mcpScope !== undefined && grants.length > 0) this.opts.mainContextBridge?.revoke(mcpScope.chatId)
+      throw new Error(`acp-resume: no usable default model for Codex backend ${backend.name}`)
+    }
+    const developerInstructions = (mcpScope?.kind === 'group' || mcpScope?.kind === 'both')
       ? this.codexGroupDeveloperSummary(mcpScope.chatId)
       : undefined
-    return openCodexConnection({
-      ...base,
-      ...(model === undefined ? {} : { codexModel: model }),
-      ...(codex.sandbox === undefined ? {} : { sandbox: codex.sandbox }),
-      ...(codex.approvalPolicy === undefined ? {} : { approvalPolicy: codex.approvalPolicy }),
-      ...(effective.effort === undefined ? {} : { codexEffort: effective.effort }),
-      ...(developerInstructions === undefined ? {} : { developerInstructions }),
-    }, open, signal)
+    try {
+      const conn = await openCodexConnection({
+        ...base,
+        ...(model === undefined ? {} : { codexModel: model }),
+        ...(codex.sandbox === undefined ? {} : { sandbox: codex.sandbox }),
+        ...(codex.approvalPolicy === undefined ? {} : { approvalPolicy: codex.approvalPolicy }),
+        ...(effective.effort === undefined ? {} : { codexEffort: effective.effort }),
+        ...(developerInstructions === undefined ? {} : { developerInstructions }),
+        ...(grants.length === 0 ? {} : { mcpServers: grants.map(g => g.mcpServer) }),
+      }, open, signal)
+      if (mcpScope !== undefined && grants.length > 0) {
+        if (wantCompanion) this.mainContextFallbackChats.delete(mcpScope.chatId)
+        if (wantGroup) this.groupContextFallbackChats.delete(mcpScope.chatId)
+      }
+      return conn
+    } catch (error: unknown) {
+      if (mcpScope !== undefined && grants.length > 0) {
+        this.opts.mainContextBridge?.revoke(mcpScope.chatId)
+      }
+      throw error
+    }
   }
 
   /**

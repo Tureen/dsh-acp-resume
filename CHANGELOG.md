@@ -2,6 +2,17 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [2.5.0] - 2026-12-29
+
+> **升级或安装 2.5.0 需要 DSH ≥ 0.3.0。**
+
+### 加了
+- **Codex 成员完整接入群组回环 MCP 与伴随主会话只读桥（D206）**：
+  - 群组内的 Codex Bot 现通过 `codex app-server` 的 `-c mcp_servers.<name>.*` + `env_vars` 挂载宿主回环 stdio MCP（256-bit Bearer 令牌仅经子进程环境变量传递，绝不写入命令行参数或 `~/.codex/sessions/*.jsonl`），可使用全部 16 个群组协作工具（`propose_handoff` / `claim_handoff` / `decline_handoff` / `ask_user` / 任务看板 / 分层黑板 / 长期记忆 / 互读队友），不再显示「仅接收组上下文」受限标签。
+  - Codex 发起的结构化 `propose_handoff` 交接现按群组自动审批策略自动放行（不再因只能走正文 `@` 识别而被退回人工拍板）；有主会话归属的 Codex Bot 入群或伴随直聊时，自动按环境隔离变量名同时挂载 `dsh_main_session` 与 `dsh_group_context` 双桥，首次入群与移出群组时即时轮换/吊销令牌并回收旧进程，日常队友增减继续保活经 `thread/inject_items` 增量同步。
+- **Codex 支持运行中原生实时插话（D206）**：
+  - 群房间 `@Codex`、专注直聊与回答 `ask_user` 提问在 Codex 运行中时，默认直接走原生 `turn/steer` 实时注入当前轮（不再被强行退化到待发队列）；补齐 `turn/start` 首帧 `turnIdReady` 等待以消除启动窗口竞态，服务端返回 `-32600` 轮次已结束时自动平滑回退到排队续发，并支持在配置中按需设 `steerMode: unsupported` 显式关闭。带本地文件/图片附件仍按不支持诚实提示或走队列。
+
 ## [2.4.2] - 2026-12-28
 
 > **升级或安装 2.4.2 需要 DSH ≥ 0.3.0。**

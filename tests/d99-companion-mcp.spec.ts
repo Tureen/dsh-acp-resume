@@ -652,14 +652,14 @@ describe('D99 main-context reader, bridge security/DoS, stdio shim, and pool sco
     expect(pool.turnEntries(acpCompanion.chatId)[0]).toMatchObject({ kind: 'turn', message: 'hello without mcp' })
     expect(readFileSync(registryPath, 'utf8')).not.toContain('mainContextUnavailable')
 
-    // 2. Codex companion direct chat marks mainContextUnavailable: true cleanly.
+    // 2. D206: Codex companion direct chat mounts dsh_main_session via -c mcp_servers.* (issues active token, NOT mainContextUnavailable).
     const codexCompanion = await pool.start(process.cwd(), undefined, { backend: 'codex', ownerSessionId: OWNER_A, direct: true })
-    expect(codexCompanion.mainContextUnavailable).toBe(true)
-    expect(bridge.hasActiveToken(codexCompanion.chatId)).toBe(false)
+    expect(codexCompanion.mainContextUnavailable).toBeFalsy()
+    expect(bridge.hasActiveToken(codexCompanion.chatId)).toBe(true)
 
     // 3. AuthRequired (-32000) does NOT fall back to []; it rejects and cleans up the issued token (D31).
     await expect(pool.start(process.cwd(), undefined, { backend: 'auth-fail', ownerSessionId: OWNER_A, direct: true })).rejects.toThrow()
-    expect(bridge.activeTokenCount).toBe(0)
+    expect(bridge.activeTokenCount).toBe(1) // only codexCompanion's live token remains
   })
 
   it.skipIf(!existsSync(OFFICIAL_JSONL_PERSISTENCE))('reads real on-disk DSH JsonlSessionPersistence sessions including array compaction/summary via handle.read(0, MAX, { signal })', async () => {

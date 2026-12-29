@@ -26,7 +26,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
-import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk'
+import type { ContentBlock as AcpContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -40,6 +40,7 @@ import {
   type AcpConnection,
   type AcpFailureCategory,
   type AcpStartupStage,
+  type AcpSteerMode,
   type AcpSteerResult,
   type AcpTurnResult,
   type OpenAcpMode,
@@ -66,7 +67,7 @@ import { acpStopReason, disposeAcpChild, type AcpRunSpec } from './run.js'
 import { isCodexApprovalMethod, resolveCodexApprovalResponse } from './codex-approval.js'
 import type { PermissionRequestResolver } from './permission-request.js'
 
-interface CodexConnectionSpec extends AcpRunSpec {
+export interface CodexConnectionSpec extends AcpRunSpec {
   /** Set on new threads; omit it on resume to keep the thread's existing model. */
   readonly codexModel?: string
   /** `read-only` | `workspace-write` | `danger-full-access`. Default `read-only`. */
@@ -75,8 +76,81 @@ interface CodexConnectionSpec extends AcpRunSpec {
   readonly approvalPolicy?: string
   /** Reasoning effort passed on every `turn/start`, when set. */
   readonly codexEffort?: string
-  /** Optional trusted developer-role instructions passed on `thread/start` (D100 group membership / Bot profile). */
+  /** Optional trusted developer-role instructions passed on `thread/start` and `thread/resume` (D100 / D206). */
   readonly developerInstructions?: string
+  /** Optional host loopback stdio MCP servers (companion read-only and/or group shared-domain bridge, D206). */
+  readonly mcpServers?: readonly McpServer[]
+  /** Optional explicit steer mode override (`'ext'` by default for Codex native `turn/steer`, D206). */
+  readonly steerMode?: AcpSteerMode
+}
+
+const SAFE_CODEX_MCP_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/
+const CODEX_SHIM_TOKEN_ENV = 'DSH_MAIN_CTX_TOKEN'
+const CODEX_SHIM_URL_ENV = 'DSH_MAIN_CTX_URL'
+
+/**
+ * Translate ACP-shaped stdio MCP server descriptors into Codex `app-server` `-c mcp_servers.<name>.*`
+ * CLI overrides plus a merged child `env` map (D206):
+ * - Secrets (256-bit Bearer tokens) stay strictly in child `env` and are forwarded via `env_vars` —
+ *   NEVER written into `argv` (zero exposure in `ps` or `~/.codex/sessions/*.jsonl`).
+ * - When two servers on the same Codex process (e.g. `dsh_main_session` + `dsh_group_context`) both
+ *   use `DSH_MAIN_CTX_TOKEN` with different token values, the colliding server receives a distinct
+ *   env var name (`DSH_CTX_TOKEN_<SERVER>`) passed as an env-var-name selector arg to our shim.
+ */
+export function buildCodexMcpSpawnConfig(
+  mcpServers: readonly McpServer[] | undefined,
+  baseEnv: Readonly<Record<string, string | undefined>> | undefined,
+): { readonly args: readonly string[]; readonly env: Record<string, string | undefined> | undefined } {
+  if (mcpServers === undefined || mcpServers.length === 0) {
+    return { args: [], env: baseEnv === undefined ? undefined : { ...baseEnv } }
+  }
+  const extraArgs: string[] = []
+  const mergedEnv: Record<string, string | undefined> = baseEnv === undefined ? {} : { ...baseEnv }
+  const assignedBridgeEnv = new Map<string, string>()
+
+  for (const server of mcpServers) {
+    if (!('command' in server) || typeof server.name !== 'string' || !SAFE_CODEX_MCP_NAME_RE.test(server.name)) continue
+    const safePrefix = server.name.toUpperCase().replace(/[^A-Z0-9]/g, '_')
+    const envVarNames: string[] = []
+    let tokenVarName: string | undefined
+    let urlVarName: string | undefined
+
+    for (const pair of server.env ?? []) {
+      let targetName = pair.name
+      const prevValue = assignedBridgeEnv.get(targetName)
+      if (prevValue !== undefined && prevValue !== pair.value) {
+        if (targetName === CODEX_SHIM_TOKEN_ENV) {
+          targetName = `DSH_CTX_TOKEN_${safePrefix}`.slice(0, 64)
+          tokenVarName = targetName
+        } else if (targetName === CODEX_SHIM_URL_ENV) {
+          targetName = `DSH_CTX_URL_${safePrefix}`.slice(0, 64)
+          urlVarName = targetName
+        }
+      }
+      assignedBridgeEnv.set(targetName, pair.value)
+      mergedEnv[targetName] = pair.value
+      envVarNames.push(targetName)
+    }
+
+    const serverArgs = [...server.args]
+    if (tokenVarName !== undefined || urlVarName !== undefined) {
+      serverArgs.push(tokenVarName ?? CODEX_SHIM_TOKEN_ENV)
+      if (urlVarName !== undefined) serverArgs.push(urlVarName)
+    }
+
+    extraArgs.push(
+      '-c', `mcp_servers.${server.name}.command=${JSON.stringify(server.command)}`,
+      '-c', `mcp_servers.${server.name}.args=${JSON.stringify(serverArgs)}`,
+    )
+    if (envVarNames.length > 0) {
+      extraArgs.push('-c', `mcp_servers.${server.name}.env_vars=${JSON.stringify(envVarNames)}`)
+    }
+  }
+
+  return {
+    args: extraArgs,
+    env: extraArgs.length === 0 && baseEnv === undefined ? undefined : mergedEnv,
+  }
 }
 
 /** The Codex spawn and thread settings with a selected model for a new thread. */
@@ -104,8 +178,10 @@ class CodexRpcError extends Error {
   }
 }
 
-/** JSON-RPC "Method not found". */
+/** JSON-RPC "Method not found" / "Invalid Request". */
 const METHOD_NOT_FOUND = -32601
+const INVALID_REQUEST = -32600
+const CODEX_STEER_TURN_ENDED_RE = /no active turn|expectedTurnId|turn.*(?:not active|completed|ended|already)/i
 
 /**
  * Codex turn terminal → harness stop reason. Same table as the ACP mapping
@@ -615,6 +691,9 @@ interface CodexTurnTerminal {
 interface TurnState {
   /** Known after the `turn/start` reply; notifications seen earlier wait in `early`. */
   turnId: string | undefined
+  /** Resolves with `turnId` once `turn/start` replies, or `undefined` if the turn cancels/settles first (D206). */
+  readonly turnIdReady: Promise<string | undefined>
+  readonly resolveTurnId: (id: string | undefined) => void
   early: Array<{ method: string; params: Record<string, unknown> }>
   deltas: string
   finalAnswer: string | undefined
@@ -644,14 +723,19 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
   if (signal?.aborted) throw new Error('subagent request was aborted before the Codex child started')
   const id = brandString<SessionId>(randomUUID())
 
+  const attachMcp = open.mode === 'new' || open.mode === 'load'
+  const mcpSpawn = attachMcp
+    ? buildCodexMcpSpawnConfig(spec.mcpServers, spec.env)
+    : { args: [], env: spec.env }
+
   let child: SubprocessHandle
   try {
     child = spec.spawn({
-      argv: [spec.command, ...spec.args],
+      argv: [spec.command, ...spec.args, ...mcpSpawn.args],
       cwd: spec.cwd,
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: open.mode === 'probe' ? 'pipe' : 'inherit' },
       graceMs: spec.disposeGraceMs,
-      env: spec.env,
+      env: mcpSpawn.env,
     })
   } catch (error: unknown) {
     try { spec.onError?.(toError(error), 'error') } catch { /* sink cannot replace the failure */ }
@@ -915,7 +999,13 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
         } else {
           startupStage = 'load-session'
           remoteThreadId = open.sessionId
-          await request('thread/resume', { threadId: open.sessionId, ...threadParams })
+          await request('thread/resume', {
+            threadId: open.sessionId,
+            ...threadParams,
+            ...(spec.developerInstructions !== undefined && spec.developerInstructions.trim() !== ''
+              ? { developerInstructions: spec.developerInstructions }
+              : {}),
+          })
         }
         if (flags.cancelled) throw new Error('subagent cancelled before the Codex thread started')
       })(),
@@ -968,6 +1058,7 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
   return {
     id,
     remoteSessionId: threadId,
+    steerMode: spec.steerMode ?? 'ext',
     get processSettled(): boolean {
       return processOutcome !== undefined || processFailure !== undefined
     },
@@ -985,8 +1076,10 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
       })
     },
     async steer(message: string): Promise<AcpSteerResult> {
-      const expectedTurnId = turn?.turnId
-      if (expectedTurnId === undefined) throw new Error('acp-resume: no Codex turn is in flight to steer')
+      const active = turn
+      if (active === undefined) throw new Error('acp-resume: no Codex turn is in flight to steer')
+      const expectedTurnId = active.turnId ?? await active.turnIdReady
+      if (expectedTurnId === undefined || turn !== active) return { queued: false }
       let reply: unknown
       try {
         reply = await request('turn/steer', {
@@ -996,6 +1089,9 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
         })
       } catch (error: unknown) {
         if (error instanceof CodexRpcError && error.code === METHOD_NOT_FOUND) throw new AcpSteerUnsupportedError({ cause: error })
+        if (error instanceof CodexRpcError && error.code === INVALID_REQUEST && CODEX_STEER_TURN_ENDED_RE.test(error.message)) {
+          return { queued: false }
+        }
         throw error
       }
       const messageId = str(asRecord(reply)?.['turnId'])
@@ -1009,8 +1105,11 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
       let turnCancelSettled!: () => void
       const turnCancel = new Promise<void>((resolve) => { turnCancelSettled = resolve })
       const terminal = Promise.withResolvers<CodexTurnTerminal>()
+      const turnIdGate = Promise.withResolvers<string | undefined>()
       const state: TurnState = {
         turnId: undefined,
+        turnIdReady: turnIdGate.promise,
+        resolveTurnId: turnIdGate.resolve,
         early: [],
         deltas: '',
         finalAnswer: undefined,
@@ -1023,6 +1122,7 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
       turn = state
       const onTurnAbort = (): void => {
         turnCancelled = true
+        state.resolveTurnId(undefined)
         turnCancelSettled()
         requestCancel()
       }
@@ -1030,6 +1130,7 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
       promptSignal.addEventListener('abort', onTurnAbort, { once: true })
       if (promptSignal.aborted) onTurnAbort()
       const settleTurn = (): void => {
+        state.resolveTurnId(undefined)
         state.observer = undefined
         state.events = undefined
         if (turn === state) { turn = undefined; approvalResolver = undefined; approvalSignal = undefined }
@@ -1061,6 +1162,7 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
         const turnId = str(asRecord(started?.['turn'])?.['id'])
         if (turnId === undefined) throw new Error('Codex turn/start returned no turn id')
         state.turnId = turnId
+        state.resolveTurnId(turnId)
         // Replay what arrived before the id was known (same-turn only; others are dropped).
         for (const event of state.early) {
           const eventTurnId = str(event.params['turnId']) ?? str(asRecord(event.params['turn'])?.['id'])

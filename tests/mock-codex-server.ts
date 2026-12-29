@@ -421,6 +421,7 @@ const handle = (id: unknown, method: string, params: Json): void => {
     }
     case 'turn/steer': {
       if (env['MOCK_CODEX_STEER_UNSUPPORTED'] === '1') return fail(id, -32601, 'Method not found')
+      if (env['MOCK_CODEX_STEER_TURN_ENDED'] === '1') return fail(id, -32600, 'no active turn to steer')
       if (active === undefined || params['expectedTurnId'] !== active.turnId) return fail(id, -32600, 'expectedTurnId does not match the active turn')
       const text = inputText(params)
       log(env['MOCK_STEER_FILE'], `steer ${active.threadId} ${text}`)
