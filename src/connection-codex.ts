@@ -78,6 +78,13 @@ export interface CodexConnectionSpec extends AcpRunSpec {
   readonly codexEffort?: string
   /** Optional trusted developer-role instructions passed on `thread/start` and `thread/resume` (D100 / D206). */
   readonly developerInstructions?: string
+  /**
+   * When true on `open.mode === 'load'`, also inject `developerInstructions` via `thread/inject_items`
+   * immediately after `thread/resume` succeeds (D208: Codex 0.170.0 ignores `developerInstructions` on
+   * `thread/resume`, leaving upgraded pre-2.5.0 threads stuck on stale instructions). Best-effort: never
+   * fails thread startup if a custom Codex server does not implement `thread/inject_items`.
+   */
+  readonly injectDeveloperInstructionsOnResume?: boolean
   /** Optional host loopback stdio MCP servers (companion read-only and/or group shared-domain bridge, D206). */
   readonly mcpServers?: readonly McpServer[]
   /** Optional explicit steer mode override (`'ext'` by default for Codex native `turn/steer`, D206). */
@@ -999,13 +1006,36 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
         } else {
           startupStage = 'load-session'
           remoteThreadId = open.sessionId
+          const trimmedDev = spec.developerInstructions?.trim()
           await request('thread/resume', {
             threadId: open.sessionId,
             ...threadParams,
-            ...(spec.developerInstructions !== undefined && spec.developerInstructions.trim() !== ''
-              ? { developerInstructions: spec.developerInstructions }
+            ...(trimmedDev !== undefined && trimmedDev !== ''
+              ? { developerInstructions: trimmedDev }
               : {}),
           })
+          // D208: Real Codex 0.170.0 discards `developerInstructions` passed on `thread/resume`
+          // (`thread_settings_applied` reports `developer_instructions: null`). Push an explicit
+          // developer item via `thread/inject_items` so upgraded/resumed threads receive current
+          // group MCP & handoff rules before the first turn runs. Best-effort so servers without
+          // `thread/inject_items` still resume cleanly.
+          if (spec.injectDeveloperInstructionsOnResume === true && trimmedDev !== undefined && trimmedDev !== '') {
+            try {
+              await request('thread/inject_items', {
+                threadId: open.sessionId,
+                items: [{
+                  type: 'message',
+                  role: 'developer',
+                  content: [{
+                    type: 'input_text',
+                    text: `UPDATED GROUP CONTEXT (supersedes any earlier "Group MCP tools are unavailable" or text "@<PeerName>" handoff instructions in this thread):\n${trimmedDev}`,
+                  }],
+                }],
+              })
+            } catch {
+              // Best-effort on resume; never abort startup if a custom Codex server lacks `thread/inject_items`.
+            }
+          }
         }
         if (flags.cancelled) throw new Error('subagent cancelled before the Codex thread started')
       })(),

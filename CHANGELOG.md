@@ -2,6 +2,14 @@
 
 本文件记录每个版本对使用者可见的变化。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),版本号遵循语义化版本。
 
+## [2.5.1] - 2026-12-29
+
+> **升级或安装 2.5.1 需要 DSH ≥ 0.3.0。**
+
+### 修了
+- **修复升级自 2.4.x 的 Codex 存量老会话在群内仍走正文 `@` 交接、未自动免批的问题（D208）**：
+  - 针对真实 `codex-cli 0.170.0` 的两项协议行为落地三道防线：① 群组 MCP `initialize.instructions` 首行直接列出核心工具名（`propose_handoff`、`ask_user`、任务看板、黑板与长期记忆等）及「交接必须调 `propose_handoff` 以触发自动免批」，适配 Codex 将 MCP 折叠为单行摘要延迟加载命名空间（Deferred Tool Namespace）的机制；② 在 `thread/resume` 成功后经 `thread/inject_items`（`role: 'developer'`）主动补注带覆盖声明的最新群组指令（绕过 Codex `thread/resume` 丢弃 `developerInstructions` 的行为，同池未变更的空闲重连自动去重不膨胀上下文，且对不支持 `thread/inject_items` 的自定义服务保持 best-effort 不阻断启动）；③ 在 Codex 群成员的每轮 `turn-header` 与交接唤醒提示中附带 1 行近因提醒，确保超长老会话上下文里也能优先调用 `mcp__dsh_group_context` 的 `propose_handoff`。
+
 ## [2.5.0] - 2026-12-29
 
 > **升级或安装 2.5.0 需要 DSH ≥ 0.3.0。**

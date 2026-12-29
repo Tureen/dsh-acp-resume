@@ -399,6 +399,7 @@ const handle = (id: unknown, method: string, params: Json): void => {
     }
     case 'thread/inject_items': {
       log(env['MOCK_REQUEST_FILE'], `thread/inject_items ${JSON.stringify(params)}`)
+      if (env['MOCK_CODEX_INJECT_UNSUPPORTED'] === '1') return fail(id, -32601, 'Method not found')
       return reply(id, {})
     }
     case 'turn/start': {
