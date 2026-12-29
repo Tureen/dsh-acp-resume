@@ -11219,6 +11219,7 @@ export class AcpSessionPool {
     this.groupContextFallbackChats.clear()
     this.dirtyMcpChats.clear()
     this.dirtyCodexContextChats.clear()
+    this.codexInjectedSummaryByChat.clear()
     this.queuedSendsByChat.clear()
     this.queuedDropsByChat.clear()
     this.drainingQueueChats.clear()

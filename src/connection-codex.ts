@@ -1019,7 +1019,7 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
           // developer item via `thread/inject_items` so upgraded/resumed threads receive current
           // group MCP & handoff rules before the first turn runs. Best-effort so servers without
           // `thread/inject_items` still resume cleanly.
-          if (spec.injectDeveloperInstructionsOnResume === true && trimmedDev !== undefined && trimmedDev !== '') {
+          if (!flags.cancelled && spec.injectDeveloperInstructionsOnResume === true && trimmedDev !== undefined && trimmedDev !== '') {
             try {
               await request('thread/inject_items', {
                 threadId: open.sessionId,

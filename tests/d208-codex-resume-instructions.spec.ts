@@ -370,4 +370,150 @@ describe('D208: Codex legacy thread/resume developer injection & deferred namesp
     const acpRaw = readFileSync(acpCaptureFile, 'utf8')
     expect(acpRaw).not.toContain(CODEX_GROUP_MCP_HANDOFF_REMINDER)
   })
+
+  it('D208 L3-M8 & M9: Focus Direct (postToGroupMember) and retryGroupReply attach CODEX_GROUP_MCP_HANDOFF_REMINDER for Codex with live group MCP', async () => {
+    const dir = makeTempDir('d208-focus-and-retry-')
+    const codexReqFile = join(dir, 'codex-reqs.log')
+    const codexEnvs: Array<Readonly<Record<string, string | undefined>>> = []
+    const bridge = new MainContextBridge(() => [])
+    bridges.push(bridge)
+
+    // Backend 1: healthy Codex for Focus Direct (M8)
+    const okCodex = makeCodexBackend(dir, { MOCK_REQUEST_FILE: codexReqFile }, env => codexEnvs.push(env))
+    // Backend 2: Codex whose first group turn (spawn #2 after join recycle) fails (`failed`) so we can call `retryGroupReply` (M9)
+    const retryReqFile = join(dir, 'codex-retry-reqs.log')
+    let retrySpawnCount = 0
+    const retryCodex: BackendSpec = {
+      name: 'codex-retry',
+      description: 'Mock Codex failing once for retryGroupReply test',
+      protocol: 'codex',
+      codex: { model: 'gpt-5-codex', sandbox: 'read-only', approvalPolicy: 'never' },
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_CODEX],
+        permission: 'reject',
+        env: {
+          MOCK_SESSION_STORE: join(dir, 'codex-retry-threads.json'),
+          MOCK_REQUEST_FILE: retryReqFile,
+        },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: (spec) => {
+          retrySpawnCount += 1
+          const shouldFail = retrySpawnCount === 2
+          return nodeSpawn({
+            ...spec,
+            env: {
+              ...(spec.env ?? {}),
+              ...(shouldFail ? { MOCK_CODEX_TURN_STATUS: 'failed' } : {}),
+            },
+          })
+        },
+      },
+    }
+
+    const pool = new AcpSessionPool({
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_SERVER],
+        permission: 'reject',
+        env: { MOCK_SESSION_STORE: join(dir, 'acp-sessions.json') },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+      backends: new Map([['codex', okCodex], ['codex-retry', retryCodex]]),
+      registryPath: join(dir, 'registry.json'),
+      idleTimeoutMs: 60_000,
+      mainContextBridge: bridge,
+    })
+    pools.push(pool)
+
+    const botCodex = pool.createBot({ name: 'CodexFocus', backend: 'codex', defaultCwd: dir })
+    const botRetry = pool.createBot({ name: 'CodexRetry', backend: 'codex-retry', defaultCwd: dir })
+    const chatCodex = await pool.startBotChat(botCodex.id)
+    const chatRetry = await pool.startBotChat(botRetry.id)
+    const group = pool.createGroup({
+      name: 'FocusRetryRoom',
+      hostChatId: chatCodex.chatId,
+      members: [{ chatId: chatCodex.chatId }, { chatId: chatRetry.chatId }],
+    })
+    await new Promise(r => setTimeout(r, 80))
+
+    // M8: Focus Direct (`postToGroupMember` with `direct: true`) MUST include CODEX_GROUP_MCP_HANDOFF_REMINDER!
+    const focusRes = pool.postToGroupMember(group.id, chatCodex.chatId, 'check focus direct reminder', { direct: true })
+    await focusRes.wake
+    const focusTurns = readFileSync(codexReqFile, 'utf8').trim().split('\n').filter(l => l.startsWith('turn/start '))
+    expect(focusTurns).toHaveLength(1)
+    expect(focusTurns[0]).toContain(CODEX_GROUP_MCP_HANDOFF_REMINDER)
+
+    // M9: Failed Codex reply retried via `retryGroupReply` MUST include CODEX_GROUP_MCP_HANDOFF_REMINDER!
+    const initialFail = pool.postToGroupRoom(group.id, '@CodexRetry trigger retryable failure')
+    await Promise.all(initialFail.wakes)
+    const failedReply = pool.readGroupPosts(group.id).find(e => e.kind === 'reply' && e.chatId === chatRetry.chatId && e.stopReason === 'error')
+    expect(failedReply).toBeDefined()
+    const retried = pool.retryGroupReply(group.id, chatRetry.chatId, failedReply!.seq)
+    await retried.wake
+    const retryTurns = readFileSync(retryReqFile, 'utf8').trim().split('\n').filter(l => l.startsWith('turn/start '))
+    expect(retryTurns).toHaveLength(2)
+    expect(retryTurns[1]).toContain(CODEX_GROUP_MCP_HANDOFF_REMINDER)
+  })
+
+  it('D208 L3-M10: removeGroupMember clears codexInjectedSummaryByChat so re-joining the exact same group re-injects via thread/inject_items', async () => {
+    const dir = makeTempDir('d208-remove-rejoin-')
+    const reqFile = join(dir, 'codex-rejoin-reqs.log')
+    const bridge = new MainContextBridge(() => [])
+    bridges.push(bridge)
+    const pool = new AcpSessionPool({
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_SERVER],
+        permission: 'reject',
+        env: { MOCK_SESSION_STORE: join(dir, 'acp-sessions.json') },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+      backends: new Map([['codex', makeCodexBackend(dir, { MOCK_REQUEST_FILE: reqFile })]]),
+      registryPath: join(dir, 'registry.json'),
+      idleTimeoutMs: 60_000,
+      mainContextBridge: bridge,
+    })
+    pools.push(pool)
+
+    const botArch = pool.createBot({ name: 'Arch', defaultCwd: dir })
+    const botCodex = pool.createBot({ name: 'CodexRejoin', backend: 'codex', defaultCwd: dir })
+    const chatArch = await pool.startBotChat(botArch.id)
+    const chatCodex = await pool.startBotChat(botCodex.id)
+    const group = pool.createGroup({
+      name: 'RejoinRoom',
+      hostChatId: chatArch.chatId,
+      members: [{ chatId: chatArch.chatId }, { chatId: chatCodex.chatId }],
+    })
+    await new Promise(r => setTimeout(r, 80))
+
+    // First join + turn caches the group summary inside `codexInjectedSummaryByChat`
+    await Promise.all(pool.postToGroupRoom(group.id, '@CodexRejoin turn before removal').wakes)
+    const injectsBeforeRemove = readFileSync(reqFile, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(l => l.startsWith('thread/inject_items '))
+      .length
+    expect(injectsBeforeRemove).toBe(1)
+
+    // Remove CodexRejoin (triggers `revokeNow` -> clears `codexInjectedSummaryByChat`), then re-add to the EXACT SAME group (identical summary text!)
+    pool.removeGroupMember(group.id, chatCodex.chatId)
+    await new Promise(r => setTimeout(r, 80))
+    pool.addGroupMember(group.id, chatCodex.chatId)
+    await new Promise(r => setTimeout(r, 80))
+
+    // Next turn resumes the thread and MUST fire `thread/inject_items` a second time because removal invalidated the cache!
+    await Promise.all(pool.postToGroupRoom(group.id, '@CodexRejoin turn after re-join').wakes)
+    const injectsAfterRejoin = readFileSync(reqFile, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(l => l.startsWith('thread/inject_items '))
+      .length
+    expect(injectsAfterRejoin).toBe(2)
+  })
 })
