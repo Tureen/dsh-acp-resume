@@ -34,7 +34,7 @@ export interface PanelQueuedSend {
   readonly images?: readonly PanelGroupPostImage[]
   readonly files?: readonly PanelGroupPostFile[]
   readonly queuedAt: number
-  readonly reason: 'attachment-steer-unsupported' | 'steer-unsupported' | 'handoff-target-busy'
+  readonly reason: 'attachment-steer-unsupported' | 'steer-unsupported' | 'handoff-target-busy' | 'turn-ended'
   readonly viaFocus?: true
   /** The already-written post this item re-delivers after its steer failed (D173). */
   readonly fromPostSeq?: number

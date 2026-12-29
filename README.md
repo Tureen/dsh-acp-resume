@@ -325,7 +325,7 @@ templates:
 | `args` | `[]` | 启动参数数组。 |
 | `agentEngine` | 按后端自动（Kiro `'v3'`，其余 `'none'`） | `'v1' \| 'v2' \| 'v3' \| 'none'`；非 Kiro 命名后端默认 `'none'`，无需手写。 |
 | `protocol` | `'acp'` | `'acp'`（标准 ACP）或 `'codex'`（Codex `app-server` 私有协议）。 |
-| `steerMode` | 未设（按命令名和版本判断） | 中途插话方式：`'ext'` / `'prompt-handoff'` / `'unsupported'`，写了就以它为准（也优先于运行中学到的结果）；Codex 后端忽略此项。未写时：`kiro-cli`、命令名为 `kiro` 或 `node kiro-cli.js` 包装、灵基 → `ext`；`agy` 按版本；其余后端「未知」。运行中的目标一律先写帖、再插话（最多等 5 秒）：后端回 `-32601` 或超时，帖子标「未送达，已转待发」并在本轮结束后原帖发出，该会话之后直接排队。 |
+| `steerMode` | 未设（按命令名和版本判断） | 中途插话方式：`'ext'` / `'prompt-handoff'` / `'unsupported'`，写了就以它为准（也优先于运行中学到的结果，Codex 同样适用）。未写时：`kiro-cli`、命令名为 `kiro` 或 `node kiro-cli.js` 包装、灵基与 Codex（`turn/steer`）→ `ext`；`agy` 按版本；其余后端「未知」。运行中的目标一律先写帖、再插话（最多等 5 秒）：后端回 `-32601` 或超时，帖子标「未送达，已转待发」并在本轮结束后原帖发出，该会话之后直接排队。 |
 | `model` / `effort` / `modelSelect` | 未设 / 未设 / `'flag'` | 同顶层定义；Codex 另支持 `effort` 档位 `low`–`ultra`（`ultra` 仅部分模型）。 |
 | `permission` | `'reject'` | `'allow' \| 'reject' \| 'ask'`。 |
 | `env` | `{}` | 该后端专属环境变量。 |

@@ -354,10 +354,15 @@ describe('D206: Codex group & companion MCP + native turn/steer', () => {
     expect(groupSpawn.args.join(' ')).not.toContain(groupToken!)
     expect(pool.chatInfo(chatCodex.chatId)?.groupContextUnavailable).toBeFalsy()
 
-    // Developer instructions sent on thread/resume advertise bare MCP tool names (NOT degraded text-only notice)
-    const reqs = readFileSync(codexReqFile, 'utf8')
-    expect(reqs).toContain('propose_handoff')
-    expect(reqs).not.toContain('Group MCP tools are NOT attached')
+    // Developer instructions MUST be carried directly on the `thread/resume` JSON payload (kills D207 M4 mutation)
+    const resumeLine = readFileSync(codexReqFile, 'utf8')
+      .split('\n')
+      .find(l => l.startsWith('thread/resume '))
+    expect(resumeLine).toBeTruthy()
+    const resumeParams = JSON.parse(resumeLine!.slice('thread/resume '.length)) as { developerInstructions?: string }
+    expect(typeof resumeParams.developerInstructions).toBe('string')
+    expect(resumeParams.developerInstructions).toContain('propose_handoff')
+    expect(resumeParams.developerInstructions).not.toContain('Group MCP tools are NOT attached')
 
     // Simulate Codex calling propose_handoff over the real loopback MCP bridge during its turn
     const handoffRes = await mcpPost(groupUrl!, groupToken!, {
@@ -714,5 +719,210 @@ describe('D206: Codex group & companion MCP + native turn/steer', () => {
     // Wait for queued follow-up turn to drain and complete
     await waitUntil(() => pool.queuedSendsFor(chatRace.chatId).length === 0 && pool.chatInfo(chatRace.chatId)?.inFlight === undefined)
     expect(pool.turnEntries(chatRace.chatId).filter(e => e.kind === 'turn')).toHaveLength(2)
+  })
+
+  it('D207 M1: standalone Codex direct steerDirectBounded queues on -32600 declined and drains automatically (both while busy and when already idle)', async () => {
+    const dir = makeTempDir('d207-m1-direct-declined-')
+    const holdFile = join(dir, 'hold.flag')
+    const readyFile = join(dir, 'ready.flag')
+
+    const bridge = new MainContextBridge(() => [])
+    bridges.push(bridge)
+
+    const codexRaceBackend: BackendSpec = {
+      name: 'codex-race',
+      description: 'Mock Codex simulating -32600 no active turn to steer',
+      protocol: 'codex',
+      codex: { model: 'gpt-5-codex', sandbox: 'read-only', approvalPolicy: 'never' },
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_CODEX],
+        permission: 'reject',
+        env: {
+          MOCK_PROMPT_HOLD: holdFile,
+          MOCK_READY_FILE: readyFile,
+          MOCK_CODEX_STEER_TURN_ENDED: '1',
+          MOCK_SESSION_STORE: join(dir, 'codex-direct-race.json'),
+        },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    }
+
+    const pool = new AcpSessionPool({
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_SERVER],
+        permission: 'reject',
+        env: { MOCK_SESSION_STORE: join(dir, 'acp-sessions.json') },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+      backends: new Map([['codex-race', codexRaceBackend]]),
+      registryPath: join(dir, 'registry.json'),
+      idleTimeoutMs: 60_000,
+      mainContextBridge: bridge,
+    })
+    pools.push(pool)
+
+    // Standalone (ungrouped) Codex Bot direct chat
+    const bot = pool.createBot({ name: 'StandaloneCodex', backend: 'codex-race', defaultCwd: dir })
+    const chat = await pool.startBotChat(bot.id)
+
+    // Case A: Turn is busy when steerDirectBounded receives -32600 declined -> MUST return { kind: 'queued', item } with reason 'turn-ended' (never silently drop!)
+    writeFileSync(holdFile, 'hold')
+    const turn1 = pool.send(chat.chatId, 'first standalone turn')
+    await waitUntil(() => existsSync(readyFile) && pool.chatInfo(chat.chatId)?.inFlight !== undefined)
+
+    const steered = await pool.steerDirectBounded(chat.chatId, 'direct follow-up after -32600')
+    expect(steered.kind).toBe('queued')
+    if (steered.kind === 'queued') {
+      expect(steered.item.reason).toBe('turn-ended')
+      expect(steered.item.text).toBe('direct follow-up after -32600')
+    }
+    expect(pool.queuedSendsFor(chat.chatId)).toHaveLength(1)
+
+    // Releasing turn 1 automatically drains the queued follow-up into turn 2 (with D135 user-post recorded)!
+    unlinkSync(holdFile)
+    await turn1
+    await waitUntil(() => pool.queuedSendsFor(chat.chatId).length === 0 && pool.chatInfo(chat.chatId)?.inFlight === undefined && pool.turnEntries(chat.chatId).filter(e => e.kind === 'turn').length === 2)
+    const entriesAfterA = pool.turnEntries(chat.chatId)
+    expect(entriesAfterA.filter(e => e.kind === 'turn')).toHaveLength(2)
+    expect(entriesAfterA.some(e => e.kind === 'user-post' && e.message === 'direct follow-up after -32600')).toBe(true)
+
+    // Case B: Turn ALREADY settled right as steerDirectBounded runs -> turn-ended error still enqueues (allowIdle) and drains via microtask!
+    const lateSteer = await pool.steerDirectBounded(chat.chatId, 'already-idle race follow-up')
+    expect(lateSteer.kind).toBe('queued')
+    if (lateSteer.kind === 'queued') {
+      expect(lateSteer.item.reason).toBe('turn-ended')
+    }
+    await waitUntil(() => pool.turnEntries(chat.chatId).filter(e => e.kind === 'turn').length === 3 && pool.chatInfo(chat.chatId)?.inFlight === undefined)
+    const entriesAfterB = pool.turnEntries(chat.chatId)
+    expect(entriesAfterB.filter(e => e.kind === 'turn')).toHaveLength(3)
+    expect(entriesAfterB.some(e => e.kind === 'user-post' && e.message === 'already-idle race follow-up')).toBe(true)
+  })
+
+  it('D207 L3-M3: openCodexConnection in probe and usage modes NEVER mounts mcpServers overrides or leaks tokens', async () => {
+    const dir = makeTempDir('d207-m3-probe-no-mcp-')
+    const captures: CapturedSpawn[] = []
+    const secret = 'SECRET_SHOULD_NOT_APPEAR_IN_PROBE_OR_USAGE'
+    const specWithMcp: CodexConnectionSpec = {
+      cwd: dir,
+      command: process.execPath,
+      args: [MOCK_CODEX],
+      permission: 'reject',
+      env: { PATH: process.env['PATH'] },
+      disposeEofGraceMs: 200,
+      disposeGraceMs: 500,
+      spawn: makeCapturingSpawn(captures),
+      mcpServers: [
+        {
+          name: GROUP_CONTEXT_MCP_SERVER_NAME,
+          command: '/usr/local/bin/node',
+          args: [COMPILED_SHIM],
+          env: [
+            { name: 'DSH_MAIN_CTX_URL', value: 'http://127.0.0.1:41001/mcp' },
+            { name: 'DSH_MAIN_CTX_TOKEN', value: secret },
+          ],
+        },
+      ],
+    }
+
+    const probeConn = await openCodexConnection(specWithMcp, { mode: 'probe' })
+    await probeConn.dispose()
+    const usageConn = await openCodexConnection(specWithMcp, { mode: 'usage' })
+    await usageConn.dispose()
+
+    expect(captures).toHaveLength(2)
+    for (const c of captures) {
+      expect(c.args.join(' ')).not.toContain('mcp_servers')
+      expect(c.args.join(' ')).not.toContain(secret)
+      expect(c.env['DSH_MAIN_CTX_TOKEN']).toBeUndefined()
+      expect(c.env['DSH_MAIN_CTX_URL']).toBeUndefined()
+    }
+  })
+
+  it('D207 L2 & L3-M8: Codex startup failure and dual-bridge partial issueGroup failure revoke all issued MCP tokens', async () => {
+    const dir = makeTempDir('d207-l2-m8-revoke-')
+    const bridge = new MainContextBridge(() => [])
+    bridges.push(bridge)
+
+    // Subcase A (L3-M8): openCodexConnection fails during initialize -> issued companion token MUST be revoked!
+    const crashCodexBackend: BackendSpec = {
+      name: 'codex-crash',
+      description: 'Mock Codex crashing on initialize',
+      protocol: 'codex',
+      codex: { model: 'gpt-5-codex', sandbox: 'read-only', approvalPolicy: 'never' },
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_CODEX],
+        permission: 'reject',
+        env: { MOCK_CRASH_ON_INITIALIZE: '1' },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    }
+    const okCodexBackend: BackendSpec = {
+      name: 'codex',
+      description: 'Mock Codex',
+      protocol: 'codex',
+      codex: { model: 'gpt-5-codex', sandbox: 'read-only', approvalPolicy: 'never' },
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_CODEX],
+        permission: 'reject',
+        env: { MOCK_SESSION_STORE: join(dir, 'codex-ok.json') },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    }
+    const pool = new AcpSessionPool({
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_SERVER],
+        permission: 'reject',
+        env: { MOCK_SESSION_STORE: join(dir, 'acp-sessions.json') },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+      backends: new Map([['codex-crash', crashCodexBackend], ['codex', okCodexBackend]]),
+      registryPath: join(dir, 'registry.json'),
+      idleTimeoutMs: 60_000,
+      mainContextBridge: bridge,
+    })
+    pools.push(pool)
+
+    await expect(
+      pool.start(dir, undefined, { backend: 'codex-crash', ownerSessionId: 'owner-crash', direct: true }),
+    ).rejects.toThrow()
+    expect(bridge.activeTokenCount).toBe(0)
+
+    // Subcase B (L2): Dual-bridge (`mcpScope.kind === 'both'`) where `issueGroup` throws AFTER `issue` succeeded -> companion token MUST be revoked!
+    const companion = await pool.start(dir, undefined, { backend: 'codex', ownerSessionId: 'owner-dual', direct: true })
+    pool.promoteChatToBot(companion.chatId, { name: 'DualFailCodex' })
+    const group = pool.createGroup({
+      name: 'DualFailGroup',
+      hostChatId: companion.chatId,
+      members: [{ chatId: companion.chatId }],
+    })
+    await new Promise(r => setTimeout(r, 80))
+    expect(bridge.activeTokenCount).toBe(0)
+
+    const origIssueGroup = bridge.issueGroup.bind(bridge)
+    bridge.issueGroup = async () => { throw new Error('simulated issueGroup failure') }
+    try {
+      await expect(pool.send(companion.chatId, 'trigger dual connect')).rejects.toThrow(/simulated issueGroup failure/)
+      // Companion token issued just before `issueGroup` threw MUST have been revoked by the try/catch!
+      expect(bridge.hasActiveToken(companion.chatId)).toBe(false)
+      expect(bridge.activeTokenCount).toBe(0)
+    } finally {
+      bridge.issueGroup = origIssueGroup
+    }
+    expect(group.id).toBeTruthy()
   })
 })
