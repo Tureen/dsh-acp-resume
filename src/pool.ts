@@ -5513,12 +5513,12 @@ export class AcpSessionPool {
       }
     }
 
-    // 1.9.4 + D113 A10 + D157 + D158: If this post carries images or files, validate up front before appending:
-    // (1) reject backends that cannot receive image/resource blocks instead of silently dropping them;
+    // 1.9.4 + D113 A10 + D157 + D158 + D209: If this post carries images or files, validate up front before appending:
+    // (1) reject backends whose effective capabilities disallow image/resource blocks instead of silently dropping them;
     // (2) when steering an in-flight member, allow ONLY transports that natively carry content blocks (`prompt-handoff`,
-    //     e.g. agy >= 1.5.0). When ALL targeted members are blocked (including single-target posts), reject the post
-    //     before appending; when a multi-mention post has both supported and unsupported targets, skip ONLY the
-    //     unsupported running targets and deliver to the rest (D158).
+    //     e.g. agy >= 1.5.0, or Codex native `turn/steer`). When ALL targeted members are blocked (including single-target
+    //     posts), reject the post before appending; when a multi-mention post has both supported and unsupported targets,
+    //     skip ONLY the unsupported running targets and deliver to the rest (D158).
     const attachmentSteerSkipped = new Map<string, { readonly kind: 'image' | 'file' | 'media'; readonly name?: string; readonly backendDisplay?: string }>()
     if (imageBlocks.length > 0) {
       for (const targetChatId of targetChatIds) {
@@ -5565,10 +5565,10 @@ export class AcpSessionPool {
         }
       }
     }
-    // D168 / D169: Partition in-flight targets whose mid-turn steer cannot carry this payload into the explicit
-    // deferred queue (`attachment-steer-unsupported`, `steer-unsupported` / Codex, OR unknown-capability custom ACP
+    // D168 / D169 / D206 / D209: Partition in-flight targets whose mid-turn steer cannot carry this payload into the
+    // explicit deferred queue (`attachment-steer-unsupported`, `steer-unsupported`, OR unknown-capability custom ACP
     // fail-closed to prevent duplicate steered+drained posts), while preserving immediate true steer for known
-    // steer-capable targets (kiro/lingee pure text and agy prompt-handoff!).
+    // steer-capable targets (kiro/lingee pure text, agy `prompt-handoff`, and Codex native `turn/steer`!).
     const allowQueued = options.allowQueuedFallback !== false && onlyResolveAskId === undefined
     const queuedReasonByChat = new Map<string, QueuedSendReason>()
     for (const targetChatId of targetChatIds) {

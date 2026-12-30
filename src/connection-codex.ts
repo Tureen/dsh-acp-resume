@@ -682,7 +682,8 @@ export type CodexUserInput =
 /** Format a local `file://` attached file resource clearly so Codex sees its path, MIME type, and content (D209). */
 function formatCodexResourceText(resource: { readonly uri?: string | null; readonly mimeType?: string | null; readonly text: string }): string {
   const uri = typeof resource.uri === 'string' ? resource.uri : ''
-  if (uri.startsWith('file://') && !resource.text.startsWith('[Attached ')) {
+  const alreadyFormatted = resource.text.startsWith('[Attached binary file:') || resource.text.startsWith('[Attached file:')
+  if (uri.startsWith('file://') && !alreadyFormatted) {
     let label = uri
     try { label = fileURLToPath(uri) } catch { /* keep raw uri */ }
     const mime = typeof resource.mimeType === 'string' && resource.mimeType.trim() !== ''

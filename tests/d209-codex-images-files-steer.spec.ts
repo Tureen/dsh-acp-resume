@@ -103,6 +103,8 @@ describe('D209: Codex image, file attachment, and attachment-steer parity', () =
       { type: 'image', mimeType: 'image/png', data: TINY_PNG_BASE64 },
       { type: 'image', mimeType: 'image/jpeg', data: 'data:image/jpeg;base64,/9j/4AAQ' },
       { type: 'resource', resource: { uri: pathToFileURL(filePath).href, mimeType: 'text/markdown', text: '# Hello\nBODY-123' } },
+      // L2: Plain text file starting with `[Attached notes]` MUST still receive the `[Attached file: ...]` header
+      { type: 'resource', resource: { uri: pathToFileURL('/tmp/example/notes.txt').href, mimeType: 'text/plain', text: '[Attached notes] plain text body' } },
       { type: 'resource', resource: { uri: pathToFileURL('/tmp/example/a.bin').href, mimeType: 'application/octet-stream', text: '[Attached binary file: a.bin (12 bytes, application/octet-stream); local path: /tmp/example/a.bin]' } },
       // Invalid empty image block is safely skipped
       { type: 'image', mimeType: 'image/png', data: '   ' },
@@ -114,6 +116,7 @@ describe('D209: Codex image, file attachment, and attachment-steer parity', () =
       { type: 'image', url: `data:image/png;base64,${TINY_PNG_BASE64}` },
       { type: 'image', url: 'data:image/jpeg;base64,/9j/4AAQ' },
       { type: 'text', text: `[Attached file: ${filePath} (text/markdown)]\n# Hello\nBODY-123`, text_elements: [] },
+      { type: 'text', text: '[Attached file: /tmp/example/notes.txt (text/plain)]\n[Attached notes] plain text body', text_elements: [] },
       { type: 'text', text: '[Attached binary file: a.bin (12 bytes, application/octet-stream); local path: /tmp/example/a.bin]', text_elements: [] },
     ])
 
