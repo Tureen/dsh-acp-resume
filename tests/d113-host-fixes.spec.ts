@@ -260,6 +260,8 @@ describe('D113 Host Behavioral Fixes (A3, A4, A7, A8, A10, B3, B4, B6, B8)', () 
     const codexSpec: BackendSpec = {
       protocol: 'codex',
       codex: { approvalPolicy: 'never', sandbox: 'read-only' },
+      defaultVariant: 'no-img',
+      variants: [{ id: 'no-img', label: 'NoImage', args: [], capabilities: { image: false } }],
       specBase: {
         command: process.execPath,
         args: [MOCK_CODEX],

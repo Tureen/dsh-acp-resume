@@ -669,15 +669,18 @@ describe('D206: Codex group & companion MCP + native turn/steer', () => {
     await focusSteer.wake
     expect(readFileSync(steerFile, 'utf8')).toContain('focus direct live steer')
 
-    // 2. File attachments remain cleanly rejected for Codex (`GroupFileUnsupportedBackendError`, never pushed to turn/steer)
+    // 2. D209: File attachments are now natively accepted and forwarded over Codex `turn/steer`!
     const savedFile = pool.saveGroupFile(group.id, {
       name: 'note.txt',
       mimeType: 'text/plain',
       base64: Buffer.from('attachment body').toString('base64'),
     })
-    expect(() => pool.postToGroupRoom(group.id, '@CodexLive with file', {
+    const fileSteer = pool.postToGroupRoom(group.id, '@CodexLive with file', {
       files: [savedFile],
-    })).toThrow(/暂不支持发送本地文件附件/)
+    })
+    expect(fileSteer.steeredChatIds).toContain(chatCodex.chatId)
+    await Promise.all(fileSteer.wakes)
+    expect(readFileSync(steerFile, 'utf8')).toContain('attachment body')
 
     // 3. `replyGroupUserAsk` on busy Codex Bot natively steers via `turn/steer`!
     const lastSpawn = codexCaptures.at(-1)!
