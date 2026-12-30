@@ -232,9 +232,10 @@ describe('D119 Phase 2 (5–7): effectiveCapabilities merge, image gate, and gro
     const okTurns = readPromptTurns(blocksUnreported)
     expect(okTurns[0]!.some(b => b['type'] === 'image')).toBe(true)
 
-    // Codex still rejected up front with GroupImageUnsupportedBackendError.
-    expect(() => poolUnreported.postToGroupRoom(grpMix.id, '@CodexBot 看图', { images: [imgMix] }))
-      .toThrow(GroupImageUnsupportedBackendError)
+    // D209: Codex with default capabilities now supports native `UserInput.image` (succeeds, no longer rejected).
+    const codexRes = poolUnreported.postToGroupRoom(grpMix.id, '@CodexBot 看图', { images: [imgMix] })
+    await Promise.all(codexRes.wakes)
+    expect(codexRes.wokenChatIds).toContain(chatCodex)
   })
 
   it('D122 H1: silent-ignore MCP backend omits MCP tool names from turn-header & rules fallback and states shared domain unavailable', async () => {

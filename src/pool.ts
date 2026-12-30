@@ -747,7 +747,7 @@ export class GroupImageSteerUnsupportedError extends Error {
   }
 }
 
-/** Thrown when a Group Room or direct post carrying images targets a backend (such as Codex) that does not support image blocks (D113 A10). */
+/** Thrown when a Group Room or direct post carrying images targets a backend whose capabilities disallow image blocks (D113 A10 / D119). */
 export class GroupImageUnsupportedBackendError extends Error {
   constructor(readonly chatId: string, readonly backend: string, readonly memberName?: string) {
     super(`acp-resume: ${memberName ?? chatId} (${backend}) 暂不支持发送图片，请改用文字或选择支持图片的后端`)
@@ -2082,13 +2082,17 @@ export class AcpSessionPool {
   }
 
   /**
-   * True ONLY when the backend's steer transport natively accepts ACP content blocks (`resource` / `image`) —
-   * i.e. `prompt-handoff` (concurrent `session/prompt`, e.g. agy >= 1.5.0). Text-only `_session/steer` (`ext`,
-   * such as kiro-cli and lingee-cli) and Codex return `false` (D157).
+   * True ONLY when the backend's steer transport natively accepts content blocks (`resource` / `image`) —
+   * `prompt-handoff` (concurrent `session/prompt`, e.g. agy >= 1.5.0) or Codex native `turn/steer` (`ext`,
+   * which accepts full `UserInput[]` including `image` and embedded text resources, D209). Text-only ACP
+   * `_session/steer` (`ext`, such as kiro-cli and lingee-cli) and `'unsupported'` return `false` (D157).
    */
   private steerSupportsBlocksFor(chatId: string, backend: string): boolean {
-    if (this.backends.get(backend)?.protocol === 'codex') return false
-    return this.effectiveSteerMode(chatId, backend) === 'prompt-handoff'
+    const mode = this.effectiveSteerMode(chatId, backend)
+    if (this.backends.get(backend)?.protocol === 'codex') {
+      return mode === 'ext'
+    }
+    return mode === 'prompt-handoff'
   }
 
   private rowSettings(chatId: string) {
@@ -3596,9 +3600,9 @@ export class AcpSessionPool {
   }
 
   /**
-   * Focus Direct mid-turn send (D173): the direct post is written first (`steered`, `steerTargets: [chatId]`), then it is
+   * Focus Direct mid-turn send (D173 / D209): the direct post is written first (`steered`, `steerTargets: [chatId]`), then it is
    * steered with the same bounded, per-target outcome as a room post. Throws BEFORE writing anything when this message
-   * cannot be steered at all (Codex, known unsupported, or attachments the transport cannot carry), so the caller queues it.
+   * cannot be steered at all (known unsupported, or attachments the transport cannot carry), so the caller queues it.
    */
   steerFocusDirect(
     groupId: string,
@@ -5509,12 +5513,12 @@ export class AcpSessionPool {
       }
     }
 
-    // 1.9.4 + D113 A10 + D157 + D158: If this post carries images or files, validate up front before appending:
-    // (1) reject backends that cannot receive image/resource blocks instead of silently dropping them;
+    // 1.9.4 + D113 A10 + D157 + D158 + D209: If this post carries images or files, validate up front before appending:
+    // (1) reject backends whose effective capabilities disallow image/resource blocks instead of silently dropping them;
     // (2) when steering an in-flight member, allow ONLY transports that natively carry content blocks (`prompt-handoff`,
-    //     e.g. agy >= 1.5.0). When ALL targeted members are blocked (including single-target posts), reject the post
-    //     before appending; when a multi-mention post has both supported and unsupported targets, skip ONLY the
-    //     unsupported running targets and deliver to the rest (D158).
+    //     e.g. agy >= 1.5.0, or Codex native `turn/steer`). When ALL targeted members are blocked (including single-target
+    //     posts), reject the post before appending; when a multi-mention post has both supported and unsupported targets,
+    //     skip ONLY the unsupported running targets and deliver to the rest (D158).
     const attachmentSteerSkipped = new Map<string, { readonly kind: 'image' | 'file' | 'media'; readonly name?: string; readonly backendDisplay?: string }>()
     if (imageBlocks.length > 0) {
       for (const targetChatId of targetChatIds) {
@@ -5561,10 +5565,10 @@ export class AcpSessionPool {
         }
       }
     }
-    // D168 / D169: Partition in-flight targets whose mid-turn steer cannot carry this payload into the explicit
-    // deferred queue (`attachment-steer-unsupported`, `steer-unsupported` / Codex, OR unknown-capability custom ACP
+    // D168 / D169 / D206 / D209: Partition in-flight targets whose mid-turn steer cannot carry this payload into the
+    // explicit deferred queue (`attachment-steer-unsupported`, `steer-unsupported`, OR unknown-capability custom ACP
     // fail-closed to prevent duplicate steered+drained posts), while preserving immediate true steer for known
-    // steer-capable targets (kiro/lingee pure text and agy prompt-handoff!).
+    // steer-capable targets (kiro/lingee pure text, agy `prompt-handoff`, and Codex native `turn/steer`!).
     const allowQueued = options.allowQueuedFallback !== false && onlyResolveAskId === undefined
     const queuedReasonByChat = new Map<string, QueuedSendReason>()
     for (const targetChatId of targetChatIds) {
@@ -11451,9 +11455,9 @@ export class AcpSessionPool {
   }
 
   /**
-   * Host-side image support gate (D119 Phase 2):
+   * Host-side image support gate (D119 Phase 2 / D209):
    * - Explicit handshake `image: false` (or declared variant `image: false` fallback) -> `false`.
-   * - Otherwise falls back to existing protocol rule (Codex -> `false`, ACP -> `true`).
+   * - Otherwise allowed (`true`) for both ACP (`ContentBlock::Image`) and Codex (`UserInput::image` data URL).
    * - Unreported (`undefined`) NEVER rejects.
    */
   supportsImagesFor(entry: Pick<RegistryEntry, 'chatId' | 'backend' | 'botId'>): boolean {
@@ -11461,14 +11465,13 @@ export class AcpSessionPool {
     if (backend === undefined) return false
     const merged = this.effectiveCapabilitiesFor(entry)
     if (merged.image === false) return false
-    if (backend.protocol === 'codex') return false
     return true
   }
 
   /**
-   * Host-side non-image file attachment gate (D123 Decision #3):
+   * Host-side non-image file attachment gate (D123 Decision #3 / D209):
    * - Explicit handshake `embeddedContext: false` (or declared variant `embeddedContext: false`) -> `false`.
-   * - Codex has no ACP `ContentBlock::Resource` channel -> `false`.
+   * - Otherwise allowed (`true`) for both ACP (`ContentBlock::Resource`) and Codex (`toCodexInput` embedded file text item).
    * - Unreported (`undefined`) defaults to allowed (`true`).
    */
   supportsFilesFor(entry: Pick<RegistryEntry, 'chatId' | 'backend' | 'botId'>): boolean {
@@ -11476,7 +11479,6 @@ export class AcpSessionPool {
     if (backend === undefined) return false
     const merged = this.effectiveCapabilitiesFor(entry)
     if (merged.embeddedContext === false) return false
-    if (backend.protocol === 'codex') return false
     return true
   }
 

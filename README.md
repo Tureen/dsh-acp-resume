@@ -60,7 +60,7 @@ https://github.com/user-attachments/assets/ffd7376f-8876-4bb4-8b6e-ce3f5756d2fe
 1. **首次入组历史可见**：将已有对话历史的未入组 Bot 加入群组时，同组其他成员可按需读取它入组前的对话记录（入组确认弹窗也会明确告知）；跨组 Fork 会创建全新会话，不带原组历史。
 2. **`agy` 本地转录与缓存权限**：`agy` 会将本次会话的一次性回环 MCP 配置明文存入 `~/.gemini/antigravity-cli/conversations/<id>.db`（权限 `0600`，令牌在释放/重连/退组/退进程后即失效），并把房间数据与 Bot 长期记忆写入 `~/.gemini/antigravity-cli/brain/<id>/` 下的本地转录文件（**权限 `0644`，同机其他账号可能读到**）；同时会将最近一次连接的组名、成员名与工作区路径缓存到 `~/.gemini/antigravity-cli/mcp/dsh_group_context/instructions.md`（权限 `0644`，不含令牌或房间正文）。
 3. **删除 Bot 范围**：删除 Bot 会级联清理其本地会话、组内成员关系与本地长期记忆文件，但**保留各 ACP 后端上的远端会话**（如需清理远端会话，请在后端支持 `session/delete` 时通过详情 `⋯` 菜单执行「删除（含远端会话）」）。
-4. **Codex 成员能力**：`codex` 成员现已通过 `-c mcp_servers.*` + `env_vars` 完整挂载群组共享域 MCP（16 个工具，支持结构化自动免批交接）与伴随主会话只读桥，并支持运行中纯文字原生 `turn/steer` 实时插话（256-bit 令牌仅走子进程环境变量、不落盘到命令行或 `~/.codex/sessions/*.jsonl`）；暂不支持发送本地文件附件或带图插话（会诚实提示或回退排队）。
+4. **Codex 成员能力**：`codex` 成员现已通过 `-c mcp_servers.*` + `env_vars` 完整挂载群组共享域 MCP（16 个工具，支持结构化自动免批交接）与伴随主会话只读桥（256-bit 令牌仅走子进程环境变量、不落盘到命令行或 `~/.codex/sessions/*.jsonl`），并完整支持图片发送、本地文件附件与运行中带图/带附件原生 `turn/steer` 实时插话（能力与 `agy` 对齐；显式设 `steerMode: unsupported` 或变体声明关闭能力时按声明降级或拦截）。
 5. **插件设置入口**：所有插件配置统一在 **左侧栏 → 插件 → 已安装插件 → `dsh-acp-resume`**（也可从工作台顶栏 **插件设置 ↗** 一步直达）；标「热改」的字段即改即生效、无需重启。
 
 ## 选择后端
@@ -71,7 +71,7 @@ https://github.com/user-attachments/assets/ffd7376f-8876-4bb4-8b6e-ce3f5756d2fe
 | --- | --- |
 | **kiro-cli**（默认） | 自带配置使用 `kiro-cli acp` 和 v3 引擎，支持跨进程 `session/load`、中途插话（`_session/steer`）、远端删除（`>=3.8.0`）；设 `modelSelect: session` 可按会话选模型与 `effort`（`low`、`medium`、`high`、`xhigh`、`max`）。 |
 | **Antigravity**（`agy`） | 自动通过 `agy acp` 接入，支持跨进程 `session/load`、中途插话（`>=1.5.0` 代次接力）和按会话选模型与思考强度 `thought_level`（`low`、`medium`、`high`、`xhigh`，实际档位随模型而异）。 |
-| **Codex** | 通过私有 `codex app-server` 协议支持跨进程 `thread/resume`、群组/伴随回环 MCP（含结构化免批交接）、纯文字原生实时插话（`turn/steer`）、逐项审批与只读额度读取；支持零配置自动接入或命名后端覆盖。 |
+| **Codex** | 通过私有 `codex app-server` 协议支持跨进程 `thread/resume`、群组/伴随回环 MCP（含结构化免批交接）、图片与本地文件附件、原生实时插话（`turn/steer`，含带图/带附件插话）、逐项审批与只读额度读取；支持零配置自动接入或命名后端覆盖。 |
 | **灵基 CLI**（`lingee-cli`） | 经 D121 七组真机准入（`>=0.2.6`；三档完整能力需 `>=0.2.7`），出厂预置显示名 **灵基 CLI** 与三档运行模式：**本地模式**（默认，完整支持续聊、群共享域 MCP、图片、模型/思考强度与 `session/delete`）、**端云模式**（`--runtime edge`，支持群共享域 MCP 与图片）与 **云端模式**（`--runtime cloud`，工具在云端沙箱运行，无本地工作区/本地技能与群共享域 MCP，建 Bot 时即告知）。 |
 | **自定义 ACP CLI** | 任意实现标准 stdio ACP 协议的外部 CLI（如 `opencode`、`gemini-cli` 或解释器包装脚本）；默认 `agentEngine: 'none'`（不追加 Kiro 专用参数），续聊/插话能力取决于目标 CLI。已知实现了 `_session/steer` 时可写 `steerMode: ext`；不写则运行中发纯文字先写帖再插话，不支持或 5 秒没回就由这条帖子转待发。 |
 

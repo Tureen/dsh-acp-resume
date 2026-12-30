@@ -26,6 +26,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
+import { fileURLToPath } from 'node:url'
 import type { ContentBlock as AcpContentBlock, McpServer } from '@agentclientprotocol/sdk'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
@@ -673,14 +674,46 @@ function connectionError(
   )
 }
 
-/** Convert ACP prompt blocks (text + embedded text resources) into separate Codex user-input items without concatenating them into the user text. */
-function toCodexInput(blocks: readonly AcpContentBlock[]): Array<{ type: 'text'; text: string; text_elements: [] }> {
-  const items: Array<{ type: 'text'; text: string; text_elements: [] }> = []
+/** One Codex `v2/UserInput` item serialized on `turn/start` and `turn/steer` (D25 / D209). */
+export type CodexUserInput =
+  | { readonly type: 'text'; readonly text: string; readonly text_elements: [] }
+  | { readonly type: 'image'; readonly url: string }
+
+/** Format a local `file://` attached file resource clearly so Codex sees its path, MIME type, and content (D209). */
+function formatCodexResourceText(resource: { readonly uri?: string | null; readonly mimeType?: string | null; readonly text: string }): string {
+  const uri = typeof resource.uri === 'string' ? resource.uri : ''
+  const alreadyFormatted = resource.text.startsWith('[Attached binary file:') || resource.text.startsWith('[Attached file:')
+  if (uri.startsWith('file://') && !alreadyFormatted) {
+    let label = uri
+    try { label = fileURLToPath(uri) } catch { /* keep raw uri */ }
+    const mime = typeof resource.mimeType === 'string' && resource.mimeType.trim() !== ''
+      ? ` (${resource.mimeType.trim()})`
+      : ''
+    return `[Attached file: ${label}${mime}]\n${resource.text}`
+  }
+  return resource.text
+}
+
+/**
+ * Convert ACP prompt/steer blocks (text, base64 images, and embedded text resources) into separate
+ * Codex `v2/UserInput` items without concatenating them into the user text (D25 / D209).
+ */
+export function toCodexInput(blocks: readonly AcpContentBlock[]): CodexUserInput[] {
+  const items: CodexUserInput[] = []
   for (const block of blocks) {
     if (block.type === 'text') {
-      items.push({ type: 'text', text: block.text, text_elements: [] })
+      if (block.text !== '') {
+        items.push({ type: 'text', text: block.text, text_elements: [] })
+      }
+    } else if (block.type === 'image') {
+      const raw = typeof block.data === 'string' ? block.data.trim() : ''
+      const mime = typeof block.mimeType === 'string' ? block.mimeType.trim() : ''
+      if (raw !== '' && mime !== '') {
+        const url = /^data:/i.test(raw) ? raw : `data:${mime};base64,${raw}`
+        items.push({ type: 'image', url })
+      }
     } else if (block.type === 'resource' && 'text' in block.resource && typeof block.resource.text === 'string') {
-      items.push({ type: 'text', text: block.resource.text, text_elements: [] })
+      items.push({ type: 'text', text: formatCodexResourceText(block.resource), text_elements: [] })
     }
   }
   return items.length > 0 ? items : [{ type: 'text', text: '', text_elements: [] }]
@@ -1105,16 +1138,19 @@ export async function openCodexConnection(spec: CodexConnectionSpec, open: Codex
         items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] }],
       })
     },
-    async steer(message: string): Promise<AcpSteerResult> {
+    async steer(message: string, extraBlocks?: readonly AcpContentBlock[]): Promise<AcpSteerResult> {
       const active = turn
       if (active === undefined) throw new Error('acp-resume: no Codex turn is in flight to steer')
       const expectedTurnId = active.turnId ?? await active.turnIdReady
       if (expectedTurnId === undefined || turn !== active) return { queued: false }
+      const steerBlocks: AcpContentBlock[] = []
+      if (message !== '') steerBlocks.push({ type: 'text', text: message })
+      if (extraBlocks !== undefined && extraBlocks.length > 0) steerBlocks.push(...extraBlocks)
       let reply: unknown
       try {
         reply = await request('turn/steer', {
           threadId,
-          input: [{ type: 'text', text: message, text_elements: [] }],
+          input: toCodexInput(steerBlocks),
           expectedTurnId,
         })
       } catch (error: unknown) {
