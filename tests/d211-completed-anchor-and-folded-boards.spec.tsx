@@ -20,7 +20,7 @@
  *
  * @module dsh-acp-resume/tests/d211-completed-anchor-and-folded-boards
  */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ReactNode } from 'react'
@@ -122,11 +122,14 @@ vi.mock('@tanstack/react-virtual', () => ({
   },
 }))
 
+import { MainContextBridge } from '../src/main-context-bridge.ts'
 import { AcpSessionPool, type BackendSpec } from '../src/pool.ts'
+import { GroupRoomView } from '../src/client/GroupRoomView.tsx'
 import { MainMonitor } from '../src/client/MainMonitor.tsx'
 import { RunningBotAnchor, type CompletedBotAnchorItem, type RunningBotAnchorItem } from '../src/client/RunningBotAnchor.tsx'
 import { SharedDomainPanel } from '../src/client/SharedDomainPanel.tsx'
 import { WorkbenchStateSource } from '../src/client/workbench-source.ts'
+import { FONT_SIZE_MICRO } from '../src/client/panel-chrome.tsx'
 import {
   DIRECT_BOT_SEEN_TURN_STORAGE_KEY,
   GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY,
@@ -155,6 +158,29 @@ const tZh: PanelTranslate = (key, params) =>
 
 const tempDirs: string[] = []
 const pools: AcpSessionPool[] = []
+const bridges: MainContextBridge[] = []
+
+async function waitUntil(pred: () => boolean, timeoutMs = 8000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (pred()) return
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw new Error(`waitUntil timed out after ${timeoutMs}ms`)
+}
+
+async function mcpCall(url: string, token: string, toolName: string, args: Record<string, unknown>): Promise<{ readonly isError: boolean; readonly text: string }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: toolName, arguments: args } }),
+  })
+  const payload = await res.json() as { result?: { isError?: boolean; content?: { text?: string }[] } }
+  return {
+    isError: payload.result?.isError === true,
+    text: payload.result?.content?.[0]?.text ?? '',
+  }
+}
 
 function makeTempDir(prefix = 'dsh-d211-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -199,6 +225,9 @@ afterEach(async () => {
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
   while (pools.length > 0) {
     await pools.pop()!.disposeAll().catch(() => {})
+  }
+  while (bridges.length > 0) {
+    await bridges.pop()!.dispose().catch(() => {})
   }
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true })
@@ -689,16 +718,409 @@ describe('D211 · Bottom-Right Completed Anchor (click -> Direct Chat) & Default
     expect(src.getSnapshot()).toBe(snap1)
     expect(emits).toHaveBeenCalledTimes(1)
 
-    // Member completes a newer reply -> emits fresh snapshot!
+    // L1: Mutating ONLY `latestCompletedReplySeq` (same `latestCompletedReplyAt`) MUST emit a fresh snapshot!
+    group = {
+      ...group,
+      members: [{ chatId: 'chat-a', displayName: '甲', latestCompletedReplySeq: 15, latestCompletedReplyAt: 2000 }],
+    }
+    await src.refresh()
+    const snap2 = src.getSnapshot()
+    expect(snap2).not.toBe(snap1)
+    expect(snap2.groups[0]?.members[0]?.latestCompletedReplySeq).toBe(15)
+    expect(emits).toHaveBeenCalledTimes(2)
+
+    // L1: Mutating ONLY `latestCompletedReplyAt` (same `latestCompletedReplySeq`) MUST also emit a fresh snapshot!
     group = {
       ...group,
       members: [{ chatId: 'chat-a', displayName: '甲', latestCompletedReplySeq: 15, latestCompletedReplyAt: 3000 }],
     }
     await src.refresh()
-    expect(src.getSnapshot()).not.toBe(snap1)
-    expect(src.getSnapshot().groups[0]?.members[0]?.latestCompletedReplySeq).toBe(15)
-    expect(emits).toHaveBeenCalledTimes(2)
+    const snap3 = src.getSnapshot()
+    expect(snap3).not.toBe(snap2)
+    expect(snap3.groups[0]?.members[0]?.latestCompletedReplyAt).toBe(3000)
+    expect(emits).toHaveBeenCalledTimes(3)
     unsub()
     src.dispose()
+  })
+
+  it('⑧ D211 M1: dismissing current group member via bottom-right ✓/全部已读 syncs GroupRoomView in same tab so left-rail green dot NEVER resurrects on next update', async () => {
+    const bots: PanelBotProfile[] = [
+      { id: 'bot-a', name: '甲设计', purpose: 'A', defaultCwd: '/tmp/ws', createdAt: 1000, updatedAt: 1000 },
+      { id: 'bot-b', name: '乙复验', purpose: 'B', defaultCwd: '/tmp/ws', createdAt: 1000, updatedAt: 1000 },
+    ]
+    let currentChats: PanelChat[] = [
+      { chatId: 'chat-a', botId: 'bot-a', remoteSessionId: 'r-a', cwd: '/tmp/ws', backend: 'kiro', backendDisplay: 'kiro-cli', backendCount: 1, active: true, lastActive: 4000, steer: 'supported', direct: true, groupId: 'grp-1' },
+      { chatId: 'chat-b', botId: 'bot-b', remoteSessionId: 'r-b', cwd: '/tmp/ws', backend: 'kiro', backendDisplay: 'kiro-cli', backendCount: 1, active: true, lastActive: 3000, steer: 'supported', direct: true, groupId: 'grp-1' },
+    ]
+    const grp1: PanelGroupRecord = {
+      id: 'grp-1', name: '当前群', hostChatId: 'chat-a', createdAt: 1000, updatedAt: 4000, latestReplySeq: 20,
+      members: [
+        { chatId: 'chat-a', displayName: '甲设计', latestCompletedReplySeq: 20, latestCompletedReplyAt: 4000 },
+        { chatId: 'chat-b', displayName: '乙复验' },
+      ],
+    }
+    localStorage.setItem('dsh-acp-resume:workbench-selection:v1', JSON.stringify({ kind: 'group', groupId: 'grp-1' }))
+    localStorage.setItem(GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY, JSON.stringify({ 'grp-1': { 'chat-a': 10 } }))
+
+    const wbSnap = { status: 'ready' as const, bots, groups: [grp1], error: undefined }
+    const wbSource: WorkbenchStateSourceFace = { subscribe: () => () => {}, getSnapshot: () => wbSnap, refresh: async () => {} }
+    const room1 = makeRoomSource(grp1, [
+      { kind: 'post', seq: 19, at: 3900, author: 'user', text: '@甲设计 干活', mentions: ['chat-a'] },
+      { kind: 'reply', seq: 20, at: 4000, inReplyToSeq: 19, chatId: 'chat-a', botId: 'bot-a', authorName: '甲设计', cwd: '/tmp/ws', turnSeq: 2, output: '已完成', stopReason: 'completed', durationMs: 100 },
+    ])
+    const detailA = makeDetailSource(currentChats[0]!)
+    const detailB = makeDetailSource(currentChats[1]!)
+    const wbActions = {
+      start: vi.fn(), send: vi.fn(), steer: vi.fn(), close: vi.fn(), purge: vi.fn(),
+      settings: { readOptions: vi.fn(), setModel: vi.fn(), setEffort: vi.fn() },
+      postGroupMessage: vi.fn(async () => ({ wokenChatIds: [], steeredChatIds: [], skipped: [] })),
+    }
+    const renderView = () => (
+      <MainMonitor
+        features={readyFeaturesSource}
+        useChats={sel => sel({ status: 'ready', chats: currentChats, error: undefined })}
+        workbenchState={wbSource}
+        groupRoomSourceFor={() => room1}
+        sourceFor={id => (id === 'chat-a' ? detailA : detailB)}
+        workbench={wbActions}
+        tabVisible
+        t={tZh}
+      />
+    )
+    const { container, rerender } = render(renderView())
+
+    // Both bottom-right anchor and left-rail green dot are active while viewing grp-1
+    await waitFor(() => {
+      expect(container.querySelector('[data-group-unread-dot="grp-1"]')).not.toBeNull()
+      expect(container.querySelector('[data-running-anchor-trigger]')?.getAttribute('data-completed-count')).toBe('1')
+    })
+
+    // Click single-row ✓ in bottom-right anchor for current group member chat-a
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-running-anchor-trigger]')!)
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-completed-anchor-dismiss="chat-a"]')!)
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-running-anchor-trigger]')).toBeNull()
+      expect(container.querySelector('[data-group-unread-dot="grp-1"]')).toBeNull()
+    })
+
+    // Trigger subsequent member state change (chat-b goes busy then idle) -> GroupRoomView MUST NOT resurrect left-rail green dot!
+    currentChats = [
+      currentChats[0]!,
+      { ...currentChats[1]!, inFlight: { message: 'busy', startedAt: 5000, groupId: 'grp-1' } },
+    ]
+    rerender(renderView())
+    currentChats = [
+      currentChats[0]!,
+      { ...currentChats[1]!, inFlight: undefined, lastActive: 6000 },
+    ]
+    rerender(renderView())
+    await act(async () => { await Promise.resolve() })
+
+    expect(container.querySelector('[data-group-unread-dot="grp-1"]')).toBeNull()
+    expect(container.querySelector('[data-running-anchor-trigger]')).toBeNull()
+  })
+
+  it('⑨ D211 M2: aborted reply (stopReason: aborted) never creates ghost unread count or left-rail green dot in GroupRoomView', async () => {
+    const bots: PanelBotProfile[] = [
+      { id: 'bot-a', name: '甲设计', purpose: 'A', defaultCwd: '/tmp/ws', createdAt: 1000, updatedAt: 1000 },
+    ]
+    const chatA: PanelChat = {
+      chatId: 'chat-a', botId: 'bot-a', remoteSessionId: 'r-a', cwd: '/tmp/ws', backend: 'kiro',
+      backendDisplay: 'kiro-cli', backendCount: 1, active: true, lastActive: 4000, steer: 'supported', direct: true, groupId: 'grp-1',
+    }
+    const grp1: PanelGroupRecord = {
+      id: 'grp-1', name: '中止群', hostChatId: 'chat-a', createdAt: 1000, updatedAt: 4000, latestReplySeq: 20,
+      members: [{ chatId: 'chat-a', displayName: '甲设计' }],
+    }
+    localStorage.setItem(GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY, JSON.stringify({ 'grp-1': { 'chat-a': 10 } }))
+
+    const roomSource = makeRoomSource(grp1, [
+      { kind: 'post', seq: 19, at: 3900, author: 'user', text: '@甲设计 跑一下', mentions: ['chat-a'] },
+      { kind: 'reply', seq: 20, at: 4000, inReplyToSeq: 19, chatId: 'chat-a', botId: 'bot-a', authorName: '甲设计', cwd: '/tmp/ws', turnSeq: 2, output: '已停止', stopReason: 'aborted', durationMs: 100 },
+    ])
+    const onUnreadChange = vi.fn()
+    const onMarkViewed = vi.fn()
+    const detailA = makeDetailSource(chatA)
+
+    const { container } = render(
+      <GroupRoomView
+        group={grp1}
+        source={roomSource}
+        chats={[chatA]}
+        bots={bots}
+        tabVisible
+        sourceFor={() => detailA}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        onGroupUnreadMembersChange={onUnreadChange}
+        onMarkMemberReplyViewed={onMarkViewed}
+        t={tZh}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(onUnreadChange).toHaveBeenCalledWith('grp-1', 0)
+    })
+    // Expanding the aborted reply also must NOT record it as a completed reply view
+    const replyCard = container.querySelector<HTMLElement>('[data-room-reply="20"]')!
+    const toggle = replyCard.querySelector<HTMLButtonElement>('[data-room-expand-btn], [data-room-process-toggle]')
+    if (toggle !== null) fireEvent.click(toggle)
+    expect(onMarkViewed).not.toHaveBeenCalled()
+  })
+
+  it('⑩ D211 user rule: terminal-only completed projection excludes intermediate auto-approved & pending handoff steps in both pool.projectGroup and GroupRoomView', async () => {
+    const dir = makeTempDir('d211-terminal-only-')
+    const holdA = join(dir, 'hold-a')
+    const holdB = join(dir, 'hold-b')
+    const bridge = new MainContextBridge(() => [])
+    bridges.push(bridge)
+
+    const makeSpec = (name: string, env: Record<string, string>): BackendSpec => ({
+      name,
+      description: `Mock (${name})`,
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_ACP],
+        permission: 'reject',
+        env: { MOCK_SESSION_STORE: join(dir, `${name}-sessions.json`), ...env },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    })
+    const pool = new AcpSessionPool({
+      specBase: makeSpec('a', {}).specBase,
+      backends: new Map([
+        ['a', makeSpec('a', { MOCK_TEXT: 'A 完成并交接给 B', MOCK_PROMPT_HOLD: holdA })],
+        ['b', makeSpec('b', { MOCK_TEXT: 'B 最终收口交付', MOCK_PROMPT_HOLD: holdB })],
+      ]),
+      registryPath: join(dir, 'registry.json'),
+      idleTimeoutMs: 60_000,
+      mainContextBridge: bridge,
+    })
+    pools.push(pool)
+
+    const botA = pool.createBot({ name: '设计员', backend: 'a', defaultCwd: dir })
+    const botB = pool.createBot({ name: '终点员', backend: 'b', defaultCwd: dir })
+    const chatA = (await pool.startBotChat(botA.id)).chatId
+    const chatB = (await pool.startBotChat(botB.id)).chatId
+    const group = pool.createGroup({
+      name: '自动接力群',
+      defaultCwd: dir,
+      hostChatId: chatA,
+      members: [{ chatId: chatA }, { chatId: chatB }],
+    })
+    pool.updateGroup(group.id, { handoffDefaultMode: 'auto' })
+
+    // A completes and auto-hands off to B (hold B while inspecting intermediate state)
+    writeFileSync(holdA, 'hold')
+    writeFileSync(holdB, 'hold')
+    const wakeA = pool.postToGroupRoom(group.id, '@设计员 做完交给终点员')
+    await waitUntil(() => pool.chatInfo(chatA)?.inFlight !== undefined)
+    const grantA = await bridge.issueGroup(chatA)
+    const propRes = await mcpCall(grantA.url, grantA.token, 'propose_handoff', {
+      target: '终点员',
+      summary: '接手最终验收',
+      context: '设计已完成',
+    })
+    expect(propRes.isError).toBe(false)
+    unlinkSync(holdA)
+    await Promise.all(wakeA.wakes)
+
+    // Wait until B is running on the auto-approved handoff
+    await waitUntil(() => pool.chatInfo(chatB)?.inFlight !== undefined)
+
+    // Intermediate step A (handed off via approved handoff) MUST NOT have latestCompletedReplySeq!
+    const projMid = pool.projectGroup(group)
+    expect(projMid.members.find(m => m.chatId === chatA)?.latestCompletedReplySeq).toBeUndefined()
+
+    // Let terminal B finish WITHOUT handing off -> ONLY terminal B gets latestCompletedReplySeq; A stays excluded!
+    unlinkSync(holdB)
+    await waitUntil(() => pool.projectGroup(group).members.find(m => m.chatId === chatB)?.latestCompletedReplySeq !== undefined)
+    const projEnd = pool.projectGroup(group)
+    expect(projEnd.members.find(m => m.chatId === chatA)?.latestCompletedReplySeq).toBeUndefined()
+    expect(projEnd.members.find(m => m.chatId === chatB)?.latestCompletedReplySeq).toBeGreaterThan(0)
+
+    // GroupRoomView parity: handed-off A (approved) & pending-handoff B both produce 0 unread in GroupRoomView!
+    const entries: PanelGroupRoomEntry[] = [
+      { kind: 'post', seq: 1, at: 1000, author: 'user', text: '@设计员 走流程', mentions: ['chat-a'] },
+      { kind: 'reply', seq: 2, at: 2000, inReplyToSeq: 1, chatId: 'chat-a', botId: 'bot-a', authorName: '设计员', cwd: dir, turnSeq: 1, output: 'A 交棒', stopReason: 'completed', durationMs: 50 },
+      { kind: 'reply', seq: 4, at: 3000, inReplyToSeq: 3, chatId: 'chat-b', botId: 'bot-b', authorName: '终点员', cwd: dir, turnSeq: 1, output: 'B 提议人工拍板', stopReason: 'completed', durationMs: 50 },
+    ]
+    const mockGroup: PanelGroupRecord = {
+      id: 'grp-parity', name: '口径群', hostChatId: 'chat-a', createdAt: 1000, updatedAt: 3000, latestReplySeq: 4,
+      members: [{ chatId: 'chat-a', displayName: '设计员' }, { chatId: 'chat-b', displayName: '终点员' }],
+    }
+    localStorage.setItem(GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY, JSON.stringify({ 'grp-parity': {} }))
+    const onUnreadParity = vi.fn()
+    const chatStubA: PanelChat = { chatId: 'chat-a', botId: 'bot-a', remoteSessionId: 'ra', cwd: dir, backend: 'a', backendDisplay: 'a', backendCount: 1, active: true, lastActive: 2000, steer: 'supported', direct: true, groupId: 'grp-parity' }
+    const chatStubB: PanelChat = { chatId: 'chat-b', botId: 'bot-b', remoteSessionId: 'rb', cwd: dir, backend: 'b', backendDisplay: 'b', backendCount: 1, active: true, lastActive: 3000, steer: 'supported', direct: true, groupId: 'grp-parity' }
+    const detA = makeDetailSource(chatStubA)
+    const detB = makeDetailSource(chatStubB)
+    const paritySnap = {
+      status: 'ready' as const,
+      group: mockGroup,
+      entries,
+      handoffs: [
+        { handoffId: 'h1', sourceReplySeq: 2, fromChatId: 'chat-a', fromName: '设计员', targetChatId: 'chat-b', targetName: '终点员', summary: '交接', state: 'approved' as const, createdAt: 2000, updatedAt: 2000 },
+        { handoffId: 'h2', sourceReplySeq: 4, fromChatId: 'chat-b', fromName: '终点员', targetChatId: 'chat-a', targetName: '设计员', summary: '待批', state: 'pending' as const, createdAt: 3000, updatedAt: 3000 },
+      ],
+      hasMore: false,
+    }
+    render(
+      <GroupRoomView
+        group={mockGroup}
+        source={{ getSnapshot: () => paritySnap, subscribe: () => () => {}, refresh: async () => {}, loadOlder: async () => {} }}
+        chats={[chatStubA, chatStubB]}
+        bots={[
+          { id: 'bot-a', name: '设计员', purpose: 'A', defaultCwd: dir, createdAt: 1000, updatedAt: 1000 },
+          { id: 'bot-b', name: '终点员', purpose: 'B', defaultCwd: dir, createdAt: 1000, updatedAt: 1000 },
+        ]}
+        tabVisible
+        sourceFor={id => (id === 'chat-a' ? detA : detB)}
+        onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
+        onOpenChat={() => {}}
+        onOpenGroupSettings={() => {}}
+        onGroupUnreadMembersChange={onUnreadParity}
+        t={tZh}
+      />,
+    )
+    await waitFor(() => {
+      expect(onUnreadParity).toHaveBeenCalledWith('grp-parity', 0)
+    })
+  })
+
+  it('⑪ D211 M3: relay node buttons preserve 11px FONT_SIZE_MICRO via fontFamily: inherit (zero font shorthand clobber) and render compact 6px static dots', () => {
+    const now = 1_800_000_000_000
+    const snap: GroupDomainSnapshot = {
+      status: 'ready',
+      tasksRevision: 1,
+      tasks: [],
+      deletedTasks: [],
+      boards: [],
+      handoffs: [],
+      attentionNotices: [],
+      relayChains: [{
+        id: 'relay:run:1:c2:2',
+        state: 'running',
+        title: '样式核验接力',
+        hopCount: 1,
+        startedAt: now - 30_000,
+        updatedAt: now - 5_000,
+        nodes: [
+          { step: 1, chatId: 'c1', name: '主设计师', state: 'completed', jumpSeq: 11, at: now - 20_000 },
+          { step: 2, chatId: 'c2', name: '复验官', state: 'running', jumpSeq: 12, at: now - 5_000 },
+        ],
+      }],
+      fetchedAt: now,
+    }
+    const domain: GroupDomainSourceFace = { subscribe: () => () => {}, getSnapshot: () => snap, refresh: async () => {} }
+    const { container } = render(<SharedDomainPanel domain={domain} wide onJumpToPost={() => {}} t={tZh} />)
+
+    const node1 = container.querySelector<HTMLButtonElement>('[data-relay-node="relay:run:1:c2:2:1"]')!
+    const node2 = container.querySelector<HTMLButtonElement>('[data-relay-node="relay:run:1:c2:2:2"]')!
+    expect(node1.style.fontSize).toBe(FONT_SIZE_MICRO)
+    expect(node1.style.fontFamily).toBe('inherit')
+    expect(node2.style.fontSize).toBe(FONT_SIZE_MICRO)
+    expect(node2.style.fontFamily).toBe('inherit')
+
+    // Compact 6px static colored dots instead of bulky 14px grey StateDot ongoing spinner
+    const relaySection = container.querySelector<HTMLElement>('[data-shared-domain-section="relay-chains"]')!
+    const ongoingDots = [...relaySection.querySelectorAll<HTMLElement>('[data-relay-dot="ongoing"]')]
+    expect(ongoingDots).toHaveLength(2)
+    for (const dot of ongoingDots) {
+      expect(dot.style.width).toBe('6px')
+      expect(dot.style.height).toBe('6px')
+      expect(dot.style.background).toContain('--dsw-alias-state-business-primary')
+    }
+    expect(relaySection.querySelector('[data-state-dot="ongoing"]')).toBeNull()
+  })
+
+  it('⑫ D211 running anchor click: clicking a running Bot (current group OR other group) opens its Focus Direct chat directly', async () => {
+    const now = Date.now()
+    const bots: PanelBotProfile[] = [
+      { id: 'bot-a', name: '甲运行', purpose: 'A', defaultCwd: '/tmp/ws', createdAt: 1000, updatedAt: 1000 },
+      { id: 'bot-b', name: '乙运行', purpose: 'B', defaultCwd: '/tmp/ws', createdAt: 1000, updatedAt: 1000 },
+    ]
+    const grp1: PanelGroupRecord = {
+      id: 'grp-1', name: '当前群', hostChatId: 'chat-a', createdAt: 1000, updatedAt: now, latestReplySeq: 0,
+      members: [{ chatId: 'chat-a', displayName: '甲运行' }],
+    }
+    const grp2: PanelGroupRecord = {
+      id: 'grp-2', name: '另一群', hostChatId: 'chat-b', createdAt: 1000, updatedAt: now, latestReplySeq: 0,
+      members: [{ chatId: 'chat-b', displayName: '乙运行' }],
+    }
+    const chats: PanelChat[] = [
+      {
+        chatId: 'chat-a', botId: 'bot-a', remoteSessionId: 'r-a', cwd: '/tmp/ws',
+        backend: 'kiro', backendDisplay: 'kiro-cli', backendCount: 1, active: true, lastActive: now,
+        steer: 'supported', direct: true, groupId: 'grp-1', groupName: '当前群',
+        inFlight: { startedAt: now - 10_000, lastActivityAt: now - 1_000, groupId: 'grp-1', phase: 'tool' },
+      },
+      {
+        chatId: 'chat-b', botId: 'bot-b', remoteSessionId: 'r-b', cwd: '/tmp/ws',
+        backend: 'kiro', backendDisplay: 'kiro-cli', backendCount: 1, active: true, lastActive: now,
+        steer: 'supported', direct: true, groupId: 'grp-2', groupName: '另一群',
+        inFlight: { startedAt: now - 20_000, lastActivityAt: now - 2_000, groupId: 'grp-2', phase: 'thought' },
+      },
+    ]
+    const wbSnap = { status: 'ready' as const, bots, groups: [grp1, grp2], fetchedAt: now }
+    const workbenchState: WorkbenchStateSourceFace = {
+      subscribe: () => () => {},
+      getSnapshot: () => wbSnap,
+      refresh: async () => {},
+    }
+    const room1 = makeRoomSource('grp-1', [])
+    const room2 = makeRoomSource('grp-2', [])
+    const detailA = makeDetailSource(chats[0]!)
+    const detailB = makeDetailSource(chats[1]!)
+    const wbActions = {
+      start: vi.fn(), send: vi.fn(), steer: vi.fn(), close: vi.fn(), purge: vi.fn(),
+      settings: { readOptions: vi.fn(), setModel: vi.fn(), setEffort: vi.fn() },
+      postGroupMessage: vi.fn(async () => ({ wokenChatIds: [], steeredChatIds: [], skipped: [] })),
+      postGroupMemberMessage: vi.fn(async () => ({ woken: true })),
+    }
+
+    const { container } = render(
+      <MainMonitor
+        features={readyFeaturesSource}
+        useChats={sel => sel({ status: 'ready', chats, error: undefined })}
+        workbenchState={workbenchState}
+        groupRoomSourceFor={gid => (gid === 'grp-1' ? room1 : room2)}
+        sourceFor={cid => (cid === 'chat-a' ? detailA : detailB)}
+        workbench={wbActions}
+        tabVisible
+        t={tZh}
+      />,
+    )
+
+    // Starts in grp-1 room view (not focus direct)
+    await waitFor(() => {
+      expect(container.querySelector('[data-group-room="grp-1"]')).not.toBeNull()
+      expect(container.querySelector('[data-room-focus-bot]')).toBeNull()
+    })
+
+    // 1. Click running Bot in CURRENT group -> enters Focus Direct for chat-a directly
+    fireEvent.click(container.querySelector('[data-running-anchor-trigger]')!)
+    const rowA = container.querySelector<HTMLButtonElement>('[data-running-anchor-row="chat-a"]')!
+    expect(rowA.getAttribute('title')).toContain('直聊')
+    fireEvent.click(rowA)
+    await waitFor(() => {
+      expect(container.querySelector('[data-group-room="grp-1"]')).not.toBeNull()
+      expect(container.querySelector('[data-room-focus-bot="chat-a"]')).not.toBeNull()
+    })
+
+    // 2. Click running Bot in OTHER group -> switches straight to grp-2 Focus Direct for chat-b
+    fireEvent.click(container.querySelector('[data-running-anchor-trigger]')!)
+    const rowB = container.querySelector<HTMLButtonElement>('[data-running-anchor-row="chat-b"]')!
+    expect(rowB.getAttribute('title')).toContain('另一群')
+    expect(rowB.getAttribute('title')).toContain('直聊')
+    fireEvent.click(rowB)
+    await waitFor(() => {
+      expect(container.querySelector('[data-group-room="grp-2"]')).not.toBeNull()
+      expect(container.querySelector('[data-room-focus-bot="chat-b"]')).not.toBeNull()
+    })
   })
 })

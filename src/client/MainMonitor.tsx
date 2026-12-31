@@ -67,6 +67,8 @@ import {
   readGroupMemberSeenSeqs,
   readGroupSeenSeqs,
   readGroupUnreadMemberCounts,
+  subscribeDirectBotSeenTurns,
+  subscribeGroupMemberSeenSeqs,
   writeDirectBotSeenTurns,
   writeGroupMemberSeenSeqs,
   writeGroupMemberSeenSeqsBatch,
@@ -585,7 +587,7 @@ const styles = {
     outline: 'none',
     background: 'transparent',
     color: 'var(--dsw-alias-label-primary)',
-    font: 'inherit',
+    fontFamily: 'inherit',
     fontSize: FONT_SIZE_SMALL,
     lineHeight: '20px',
     padding: 0,
@@ -728,7 +730,9 @@ const styles = {
     borderColor: 'transparent',
     background: 'transparent',
     color: 'inherit',
-    font: 'inherit',
+    fontFamily: 'inherit',
+    fontSize: 'inherit',
+    lineHeight: 'inherit',
     textAlign: 'left',
     cursor: 'pointer',
     boxSizing: 'border-box',
@@ -826,7 +830,7 @@ const styles = {
     border: 'none',
     background: 'transparent',
     color: 'var(--dsw-alias-label-secondary)',
-    font: 'inherit',
+    fontFamily: 'inherit',
     fontSize: FONT_SIZE_SMALL,
     lineHeight: '18px',
     textAlign: 'left',
@@ -862,7 +866,7 @@ const styles = {
     padding: '0 4px',
     background: 'transparent',
     color: 'var(--dsw-alias-link, var(--dsw-alias-label-tertiary))',
-    font: 'inherit',
+    fontFamily: 'inherit',
     fontSize: FONT_SIZE_SMALL,
     lineHeight: '18px',
     cursor: 'pointer',
@@ -893,7 +897,9 @@ const styles = {
     background: 'transparent',
     cursor: 'pointer',
     color: 'inherit',
-    font: 'inherit',
+    fontFamily: 'inherit',
+    fontSize: 'inherit',
+    lineHeight: 'inherit',
   },
   rowSelected: {
     background: 'var(--dsw-alias-interactive-bg-selected, var(--dsw-alias-card-fill))',
@@ -2102,6 +2108,8 @@ function MainMonitorView({
   const [unreadMembersByGroup, setUnreadMembersByGroup] = useState<Readonly<Record<string, number>>>(() => readGroupUnreadMemberCounts())
   const [memberSeenStore, setMemberSeenStore] = useState<GroupMemberSeenSeqs>(() => readGroupMemberSeenSeqs())
   const [directSeenStore, setDirectSeenStore] = useState<Readonly<Record<string, number>>>(() => readDirectBotSeenTurns())
+  useEffect(() => subscribeGroupMemberSeenSeqs(setMemberSeenStore), [])
+  useEffect(() => subscribeDirectBotSeenTurns(setDirectSeenStore), [])
   const [docVisible, setDocVisible] = useState<boolean>(() => (
     typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
   ))
@@ -2230,7 +2238,6 @@ function MainMonitorView({
     })
   }, [])
   const [locateChatRequest, setLocateChatRequest] = useState<{ readonly groupId: string; readonly chatId: string; readonly nonce: number } | undefined>(undefined)
-  const locateNonceRef = useRef(0)
   const [decisionFocusNonce, setDecisionFocusNonce] = useState(0)
   const handleSelectGroup = useCallback((groupId: string) => {
     setSelection({ kind: 'group', groupId })
@@ -2636,11 +2643,11 @@ function MainMonitorView({
     return out
   }, [botsById, d100Enabled, groups, workbenchOrdered])
 
+  // D211: Clicking a running Bot in the bottom-right anchor enters its direct chat (Focus Direct in group)
+  // directly, matching completed items so users can immediately inspect live progress or steer/stop in place.
   const handleSelectRunningAnchor = useCallback((item: RunningBotAnchorItem) => {
     if (item.groupId !== undefined && groupRoomSourceFor !== undefined && workbench?.postGroupMessage !== undefined) {
-      locateNonceRef.current += 1
-      setSelection({ kind: 'group', groupId: item.groupId })
-      setLocateChatRequest({ groupId: item.groupId, chatId: item.chatId, nonce: locateNonceRef.current })
+      setSelection({ kind: 'group', groupId: item.groupId, focusChatId: item.chatId })
       return
     }
     if (item.botId !== undefined) {

@@ -62,6 +62,7 @@ import {
   parseGroupMemberSeenSeqs,
   readGroupMemberSeenSeqs,
   readGroupSeenSeqs,
+  subscribeGroupMemberSeenSeqs,
   writeGroupMemberSeenSeqs,
   type GroupMemberSeenSeqs,
 } from './group-seen-storage.ts'
@@ -1171,7 +1172,7 @@ const styles = {
     borderRadius: 'var(--dsw-radius-sm, 6px)',
     background: 'transparent',
     color: 'var(--dsw-alias-label-secondary)',
-    font: 'inherit',
+    fontFamily: 'inherit',
     fontSize: FONT_SIZE_MICRO,
     lineHeight: '18px',
     cursor: 'pointer',
@@ -4954,8 +4955,7 @@ export function GroupRoomView({
     if (
       opening
       && matched?.kind === 'reply'
-      && matched.entry.stopReason !== 'error'
-      && matched.entry.stopReason !== 'cancelled'
+      && matched.entry.stopReason === 'completed'
     ) {
       markMemberReplyViewedRef.current(matched.entry.chatId, matched.entry.seq)
     }
@@ -5653,6 +5653,7 @@ export function GroupRoomView({
     }
   }, [])
   const [memberSeenStore, setMemberSeenStore] = useState<GroupMemberSeenSeqs>(() => readGroupMemberSeenSeqs())
+  useEffect(() => subscribeGroupMemberSeenSeqs(setMemberSeenStore), [])
   useEffect(() => {
     if (typeof window === 'undefined') return
     const onStorage = (e: StorageEvent): void => {
@@ -5664,18 +5665,36 @@ export function GroupRoomView({
   }, [])
 
   const latestReplyByMember = useMemo(() => {
-    const map = new Map<string, { readonly seq: number; readonly flowIndex: number; readonly flowKey: string }>()
+    const handedOffReplySeqs = new Set<number>()
+    for (const h of snapshot.handoffs ?? []) {
+      if (h.sourceReplySeq !== undefined && (h.state === 'approved' || h.state === 'pending')) {
+        handedOffReplySeqs.add(h.sourceReplySeq)
+      }
+    }
+    const latestOverall = new Map<string, { readonly seq: number; readonly stopReason: string; readonly flowIndex: number; readonly flowKey: string }>()
     for (let i = 0; i < flowItems.length; i += 1) {
       const item = flowItems[i]!
       if (item.kind !== 'reply') continue
-      if (item.entry.stopReason === 'error' || item.entry.stopReason === 'cancelled') continue
-      const prev = map.get(item.entry.chatId)
+      const prev = latestOverall.get(item.entry.chatId)
       if (prev === undefined || item.entry.seq > prev.seq) {
-        map.set(item.entry.chatId, { seq: item.entry.seq, flowIndex: i, flowKey: item.key })
+        latestOverall.set(item.entry.chatId, {
+          seq: item.entry.seq,
+          stopReason: item.entry.stopReason,
+          flowIndex: i,
+          flowKey: item.key,
+        })
       }
     }
+    // D211 M2 + terminal-only parity with `pool.ts:projectGroup`: only a member's latest reply
+    // with `stopReason === 'completed'` and NOT handed off (`approved` / `pending`) counts as unread completed.
+    const map = new Map<string, { readonly seq: number; readonly flowIndex: number; readonly flowKey: string }>()
+    for (const [chatId, info] of latestOverall) {
+      if (info.stopReason !== 'completed') continue
+      if (handedOffReplySeqs.has(info.seq)) continue
+      map.set(chatId, { seq: info.seq, flowIndex: info.flowIndex, flowKey: info.flowKey })
+    }
     return map
-  }, [flowItems])
+  }, [flowItems, snapshot.handoffs])
 
   const memberSeenForGroup = memberSeenStore[activeGroup.id]
 

@@ -2699,6 +2699,13 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - **决策**：
   1. **宿主纯内存已完成投影（零注册表持久化）**（`src/bot-group-store.ts`、`src/pool.ts`、`src/client/face.ts`、`src/client/workbench-source.ts`）：`projectGroup` 仅在成员最新群回复 `stopReason === 'completed'` 时投影 `latestCompletedReplySeq` / `latestCompletedReplyAt`（报错/中止不投影，继续归 Tier-2 红告警），绝不写入 `registry.json`；`WorkbenchStateSource` `groupEqual` 同步比较该两字段以支持跨群实时感知。
   2. **退役顶栏绿框与被动视口消未读，改严守主动查看清除**（`src/client/GroupRoomView.tsx`、`src/client/MainMonitor.tsx`、`src/client/group-seen-storage.ts`）：移除顶栏成员芯片与 `成员 N ▾` 未读绿框及 `locateUnreadMemberReply` 点击劫持（顶栏点击回归直接进专注直聊）；移除 40% 视口交集与 300ms 停留自动清未读。仅以下主动操作推进已读水位（按群成员 `GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY` 与独立直聊 `DIRECT_BOT_SEEN_TURN_STORAGE_KEY` 本地落盘，首次升级继承旧水位零泛红）：① 在群流里展开该 Bot 回复卡（`展开全文` 或回复头展开过程）；② 进入该 Bot 专注直聊或独立直聊；③ 点击右下角单行 `✓` 或「全部已读」。同步收敛左列群绿点，两边同源无分裂。
-  3. **右下角双态雷达（点击完成项直进直聊）**（`src/client/RunningBotAnchor.tsx`、`src/client/MainMonitor.tsx`）：全局聚合运行中与待查看已完成 Bot（当前群 → 其他群 → 独立直聊）；有运行中保留 D112 边缘流光（双态显示 `运行中 M · 已完成 K`），纯完成态渲染静默静态绿点胶囊（零流光动画），全清归零隐藏；弹层分「运行中」与「已完成 · 待查看」（>10 折叠、单行 `✓` 标记与「全部已读」），点击已完成项直接进入该 Bot 专注直聊（独立 Bot 进直聊）并标为已查看；运行中项保持 D137 原定位行为，同一 Bot 再次运行时立即回流上区绝不重复出现。
+  3. **右下角双态雷达（点击运行中/已完成项均直进直聊）**（`src/client/RunningBotAnchor.tsx`、`src/client/MainMonitor.tsx`）：全局聚合运行中与待查看已完成 Bot（当前群 → 其他群 → 独立直聊）；有运行中保留 D112 边缘流光（双态显示 `运行中 M · 已完成 K`），纯完成态渲染静默静态绿点胶囊（零流光动画），全清归零隐藏；弹层分「运行中」与「已完成 · 待查看」（>10 折叠、单行 `✓` 标记与「全部已读」），点击运行中项或已完成项均直接进入该 Bot 专注直聊（独立 Bot 进直聊，已完成项同步标为已查看），同一 Bot 再次运行时立即回流上区绝不重复出现。
   4. **右栏面向人聚焦：黑板与直聊长期记忆默认折叠**（`src/client/SharedDomainPanel.tsx`）：`boardsOpen` 与 `memoryOpen` 均默认 `false` 且在切换群/专注 Bot 时重置收起，折叠态保持 D62/D77 真卸载子节点；点击群流「黑板有更新 ↗」仍自动展开并定位高亮目标黑板；`groupRules` 提升为黑板上方的独立单行折叠卡（无规则时零占位）。
+- **D211 用户追加规则与一轮复验收口（2026-12-31，2.7.0，终点过滤 + M1/M2/M3/L1）**：
+  - **终点步骤过滤（用户拍板防自动委派堆砌）**：`pool.ts:projectGroup` 与 `GroupRoomView.tsx:latestReplyByMember` 均排除已触发 `approved` 或 `pending` 交接给下一跳的中间回复（`sourceReplySeq === latestReply.seq`），使多跳自动接力仅收录真正停下来的终点 Bot（永久保留至主动点开或已读）。
+  - **M1（同页签单源同步）**：`group-seen-storage.ts` 新增 `subscribeGroupMemberSeenSeqs` / `subscribeDirectBotSeenTurns` 同页签广播，`MainMonitor` 与 `GroupRoomView` 共同订阅，消除当前群点右下角 `✓`/「全部已读」后 `GroupRoomView` 旧 state 复活左列绿点。
+  - **M2（排除 `aborted` 中止幽灵绿点）**：`GroupRoomView.tsx` 两处判断收紧为严格 `stopReason === 'completed'`（与 `pool.ts` 1:1 对齐）。
+  - **M3（接力节点 16px 巨字 + 14px 灰环 + 永久样式 lint）**：清零 `src/client/**` 全部 22 处 `font: 'inherit'` 简写改为 `fontFamily: 'inherit'`（并补显式继承字号/行高），在 `scripts/check-client-style.mjs` 新增 `no-font-shorthand-inherit` 永久门禁；`SharedDomainPanel` 接力区改用紧凑 6px 静态语义圆点 `RelayStatusDot`。
+  - **L1（`groupEqual` 拆分断言）**：`d211` 拆分单改 `latestCompletedReplySeq` 与单改 `latestCompletedReplyAt` 两步校验，并补齐 M1/M2/M3/终点过滤/运行中直进直聊共 5 例专项回归（`d211` 共 12 例，`check-client-style` 共 4 例）。
+  - **右下角「运行中」点击同步直进直聊（用户追加）**：`MainMonitor.handleSelectRunningAnchor` 改为直接进入目标 Bot 专注直聊（`{ kind: 'group', groupId, focusChatId: item.chatId }`，独立 Bot 进直聊），与「已完成」交互完全统一，悬停文案同步更新。
 

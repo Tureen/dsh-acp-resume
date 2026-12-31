@@ -53,4 +53,21 @@ describe('check-client-style (D88)', () => {
     ].join('\n')
     expect(lintClientSource(ok, 'src/client/Sample.tsx')).toEqual([])
   })
+
+  it('flags CSS `font: inherit` shorthand in TSX while accepting `fontFamily: inherit` and explicit opt-outs (D211 M3)', () => {
+    const bad = [
+      "const btn = { fontSize: FONT_SIZE_MICRO, font: 'inherit' }",
+      'const sel = { font: "inherit" }',
+    ].join('\n')
+    expect(lintClientSource(bad, 'src/client/Sample.tsx').map(v => [v.line, v.rule])).toEqual([
+      [1, 'no-font-shorthand-inherit'],
+      [2, 'no-font-shorthand-inherit'],
+    ])
+
+    const ok = [
+      "const btn = { fontSize: FONT_SIZE_MICRO, fontFamily: 'inherit' }",
+      "const opt = { font: 'inherit' } // lint-allow: font-shorthand",
+    ].join('\n')
+    expect(lintClientSource(ok, 'src/client/Sample.tsx')).toEqual([])
+  })
 })

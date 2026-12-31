@@ -452,7 +452,7 @@ describe('D137 · Running Bot Global Anchor Pill', () => {
     expect(bigView.container.querySelectorAll('[data-running-anchor-row]').length).toBe(11)
   })
 
-  it('mutation ④: clicking a running Bot in another group switches to that group room (NOT focus direct) and calls scrollToIndex centered even when card is unmounted in virtual list', async () => {
+  it('mutation ④ (updated D211): clicking a running Bot in another group switches straight to that Bot Focus Direct chat and dismisses the popover', async () => {
     const now = Date.now()
     const bots = [makeBot('b1', '一组甲'), makeBot('b2', '二组乙'), makeBot('b3', '二组丙')]
     const g1 = makeGroup('g1', '一组', [{ chatId: 'c1', botId: 'b1', name: '一组甲' }])
@@ -460,26 +460,9 @@ describe('D137 · Running Bot Global Anchor Pill', () => {
       { chatId: 'c2', botId: 'b2', name: '二组乙' },
       { chatId: 'c3', botId: 'b3', name: '二组丙' },
     ])
-    // Group 2 has 26 historical entries: post seq=1 triggers running Bot c2 (placed at index 1 near top,
-    // which is UNMOUNTED by our virtualizer mock since count > 10 only mounts last 6 items!), followed by
-    // post seq=2 and 24 newer replies from c3.
     const g2Entries: PanelGroupRoomEntry[] = [
       { kind: 'post', seq: 1, at: now - 50_000, author: 'user', text: '@二组乙 查日志', mentions: ['c2'], mentionNames: ['二组乙'] },
       { kind: 'post', seq: 2, at: now - 45_000, author: 'user', text: '@二组丙 汇总', mentions: ['c3'], mentionNames: ['二组丙'] },
-      ...Array.from({ length: 24 }, (_, idx): PanelGroupRoomEntry => ({
-        kind: 'reply',
-        seq: idx + 3,
-        at: now - 40_000 + idx * 1000,
-        chatId: 'c3',
-        botId: 'b3',
-        authorName: '二组丙',
-        cwd: '/tmp/ws',
-        turnSeq: idx + 1,
-        inReplyToSeq: 2,
-        output: `后续回复 #${idx + 1}`,
-        stopReason: 'completed',
-        durationMs: 100,
-      })),
     ]
     const chats = [
       makeChat({ chatId: 'c1', botId: 'b1', groupId: 'g1', groupName: '一组', running: { startedAt: now - 10_000, lastActivityAt: now - 5_000 } }),
@@ -494,16 +477,11 @@ describe('D137 · Running Bot Global Anchor Pill', () => {
     fireEvent.click(g2Row)
 
     await waitFor(() => {
-      // Switched to g2 group room (NOT focus direct chat!)
+      // D211: Switched directly to g2 Focus Direct chat for c2!
       expect(view.container.querySelector('[data-group-room="g2"]')).not.toBeNull()
-      expect(view.container.querySelector('[data-room-focus-bot]')).toBeNull()
+      expect(view.container.querySelector('[data-room-focus-bot="c2"]')).not.toBeNull()
       // Popover dismissed after selecting
       expect(view.container.querySelector('[data-running-anchor-popover]')).toBeNull()
-      // Virtualizer `scrollToIndex` called with `{ align: 'center' }` targeting c2's running card index
-      expect(scrollToIndexCalls.length).toBeGreaterThanOrEqual(1)
-      const lastCall = scrollToIndexCalls.at(-1)!
-      expect(lastCall.index).toBe(1)
-      expect(lastCall.options).toEqual({ align: 'center' })
     })
   })
 

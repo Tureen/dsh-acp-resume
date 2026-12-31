@@ -421,7 +421,9 @@ const styles = {
     border: 'none',
     background: 'transparent',
     textAlign: 'left',
-    font: 'inherit',
+    fontFamily: 'inherit',
+    fontSize: 'inherit',
+    lineHeight: 'inherit',
     cursor: 'pointer',
     color: 'inherit',
   },
@@ -1174,7 +1176,7 @@ const styles = {
   },
   relayNodeBtn: {
     cursor: 'pointer',
-    font: 'inherit',
+    fontFamily: 'inherit',
   },
   relayNodeName: {
     overflow: 'hidden',
@@ -1213,6 +1215,33 @@ const styles = {
 
 const RELAY_COMPLETED_TTL_MS = 5 * 60 * 1000
 const RELAY_COLLAPSE_THRESHOLD = 5
+
+/** Compact 6px static semantic dot for relay header & node pills (D56 / D211 M3: matches green/amber dot balance without 14px grey spinner ring). */
+function RelayStatusDot({ state }: { readonly state: StateDotState }): ReactNode {
+  const color = state === 'ongoing'
+    ? 'var(--dsw-alias-state-business-primary)'
+    : state === 'done'
+      ? 'var(--dsw-alias-state-success-primary)'
+      : state === 'warning'
+        ? 'var(--dsw-alias-state-warn-primary)'
+        : state === 'error'
+          ? 'var(--dsw-alias-state-error-primary)'
+          : 'var(--dsw-alias-label-quaternary, var(--dsw-alias-label-tertiary))'
+  return (
+    <span
+      aria-hidden="true"
+      data-relay-dot={state}
+      style={{
+        width: 6,
+        height: 6,
+        borderRadius: '50%',
+        background: color,
+        flex: 'none',
+        display: 'inline-block',
+      }}
+    />
+  )
+}
 
 function relayNodeDotState(state: PanelGroupRelayNode['state']): StateDotState {
   switch (state) {
@@ -3490,7 +3519,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
             const canJumpNode = node.jumpSeq !== undefined && onJumpToPost !== undefined
             const inner = (
               <>
-                <StateDot state={relayNodeDotState(node.state)} />
+                <RelayStatusDot state={relayNodeDotState(node.state)} />
                 <span style={styles.relayNodeName}>{node.name}</span>
                 {suffix !== undefined ? <span style={styles.relayNodeSuffix}>{suffix}</span> : null}
               </>
@@ -3528,7 +3557,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               data-relay-chain-count={visibleRelayChains.length}
             >
               <div style={styles.relayHeader}>
-                <StateDot state={sectionDot} />
+                <RelayStatusDot state={sectionDot} />
                 <span style={styles.relayTitle}>
                   {hasActiveRelay ? t('relaySectionActiveHeading') : t('relaySectionRecentHeading')}
                 </span>

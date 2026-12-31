@@ -9240,6 +9240,14 @@ export class AcpSessionPool {
     const attentionCount = this.projectGroupAttentionNotices(group.id, handoffs).filter(n => n.kind !== 'auto-handoff').length
     const entries = this.groupLog.read(group.id)
     const dismissedIds = collectDismissedAttentionIds(entries)
+    // D211 (user follow-up): Replies that handed the baton to another Bot (`approved` or `pending` handoff)
+    // are intermediate relay steps (or already in "待你拍板"), NOT terminal completions awaiting human review.
+    const handedOffReplySeqs = new Set<number>()
+    for (const h of handoffs) {
+      if (h.sourceReplySeq !== undefined && (h.state === 'approved' || h.state === 'pending')) {
+        handedOffReplySeqs.add(h.sourceReplySeq)
+      }
+    }
     const memberSet = new Set(group.members.map(m => m.chatId))
     const latestReplyByChat = new Map<string, GroupReplyPost>()
     let latestReplySeq = 0
@@ -9285,7 +9293,9 @@ export class AcpSessionPool {
             errorAcknowledged = true
           }
         }
-        const isLatestCompleted = latestReply !== undefined && latestReply.stopReason === 'completed'
+        const isLatestCompleted = latestReply !== undefined
+          && latestReply.stopReason === 'completed'
+          && !handedOffReplySeqs.has(latestReply.seq)
         return {
           chatId: member.chatId,
           ...(member.roleHint === undefined ? {} : { roleHint: member.roleHint }),

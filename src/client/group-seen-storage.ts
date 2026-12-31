@@ -13,6 +13,21 @@ export const MEMBER_REPLY_SEEN_DWELL_MS = 300
 
 export type GroupMemberSeenSeqs = Readonly<Record<string, Readonly<Record<string, number>>>>
 
+const memberSeenListeners = new Set<(next: GroupMemberSeenSeqs) => void>()
+const directSeenListeners = new Set<(next: Readonly<Record<string, number>>) => void>()
+
+/** Subscribe to same-tab updates of `GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY` (D211 M1 single source of truth). */
+export function subscribeGroupMemberSeenSeqs(listener: (next: GroupMemberSeenSeqs) => void): () => void {
+  memberSeenListeners.add(listener)
+  return () => { memberSeenListeners.delete(listener) }
+}
+
+/** Subscribe to same-tab updates of `DIRECT_BOT_SEEN_TURN_STORAGE_KEY` (D211 M1 single source of truth). */
+export function subscribeDirectBotSeenTurns(listener: (next: Readonly<Record<string, number>>) => void): () => void {
+  directSeenListeners.add(listener)
+  return () => { directSeenListeners.delete(listener) }
+}
+
 export function parseGroupSeenSeqs(raw: string | null): Readonly<Record<string, number>> {
   if (raw === null || raw.trim() === '') return {}
   try {
@@ -116,6 +131,7 @@ export function writeGroupMemberSeenSeqs(
   } catch {
     // Storage quota or private-mode restrictions degrade cleanly to in-memory state.
   }
+  for (const listener of memberSeenListeners) listener(next)
   return next
 }
 
@@ -154,6 +170,7 @@ export function writeGroupMemberSeenSeqsBatch(
   } catch {
     // Storage quota or private-mode restrictions degrade cleanly to in-memory state.
   }
+  for (const listener of memberSeenListeners) listener(next)
   return next
 }
 
@@ -205,6 +222,7 @@ export function writeDirectBotSeenTurns(
   } catch {
     // Storage quota or private-mode restrictions degrade cleanly to in-memory state.
   }
+  for (const listener of directSeenListeners) listener(next)
   return next
 }
 
