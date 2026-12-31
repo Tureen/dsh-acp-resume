@@ -364,18 +364,17 @@ describe('D174 · Handoff Approval Policy (2.2.0)', () => {
       expect(domain1.handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
       expect(domain1.handoffs[0]!.approvalMode).toBe('auto-policy')
       expect(domain1.handoffs[0]!.resolvedBy).toBe('policy')
-      const autoNotice1 = domain1.attentionNotices.find(n => n.kind === 'auto-handoff')
-      expect(autoNotice1).toBeDefined()
-      expect(autoNotice1!.policyId).toBe('hp-a-b')
+      // D210: Routine successful `auto-handoff` no longer floods Tier-2 "需要你知道"; surfaced via `relayChains` instead.
+      expect(domain1.attentionNotices.some(n => n.kind === 'auto-handoff')).toBe(false)
+      expect(domain1.relayChains.length).toBeGreaterThanOrEqual(1)
 
-      // Second consecutive auto-handoff aggregates count=2 cleanly with zero presence call!
+      // Second consecutive auto-handoff succeeds cleanly with zero presence call and zero attention noise!
       await pool.postToGroupRoom(group.id, '@架构师 再出第二版')
       await untilWakesSettled(pool, wakesBySession, { 'rem-2': 2 })
 
       expect(wakesBySession.get('rem-2')).toBe(2)
       expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'pending')).toHaveLength(0)
-      const aggregatedNotice = pool.getGroupDomain(group.id).attentionNotices.find(n => n.kind === 'auto-handoff')
-      expect(aggregatedNotice?.count).toBe(2)
+      expect(pool.getGroupDomain(group.id).attentionNotices.some(n => n.kind === 'auto-handoff')).toBe(false)
 
       // Mutation ⑧: unconfigured reverse pair B→A MUST ask and persist `autoReason: 'no-policy'`!
       mode = 'b-to-a'

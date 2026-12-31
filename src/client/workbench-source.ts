@@ -24,6 +24,7 @@ import type {
   PanelGroupHandoff,
   PanelGroupMemberAvailability,
   PanelGroupRecord,
+  PanelGroupRelayChain,
   PanelGroupRoomEntry,
   PanelPostSteerStatus,
   PanelGroupTask,
@@ -215,6 +216,42 @@ function activitiesEqual(
     const ai = a[i]!
     const bi = b[i]!
     if (ai.kind !== bi.kind || ai.taskId !== bi.taskId || ai.summary !== bi.summary || ai.at !== bi.at) return false
+  }
+  return true
+}
+
+function relayChainEqual(a: PanelGroupRelayChain, b: PanelGroupRelayChain): boolean {
+  if (
+    a.id !== b.id
+    || a.state !== b.state
+    || a.title !== b.title
+    || a.taskId !== b.taskId
+    || a.hopCount !== b.hopCount
+    || a.startedAt !== b.startedAt
+    || a.updatedAt !== b.updatedAt
+    || a.completedAt !== b.completedAt
+    || a.summary !== b.summary
+    || a.nodes.length !== b.nodes.length
+  ) {
+    return false
+  }
+  for (let i = 0; i < a.nodes.length; i += 1) {
+    const an = a.nodes[i]!
+    const bn = b.nodes[i]!
+    if (
+      an.step !== bn.step
+      || an.chatId !== bn.chatId
+      || an.botId !== bn.botId
+      || an.name !== bn.name
+      || an.state !== bn.state
+      || an.jumpSeq !== bn.jumpSeq
+      || an.durationMs !== bn.durationMs
+      || an.at !== bn.at
+      || an.handoffBy !== bn.handoffBy
+      || an.handoffId !== bn.handoffId
+    ) {
+      return false
+    }
   }
   return true
 }
@@ -557,6 +594,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           readonly userAsks?: readonly PanelGroupUserAsk[]
           readonly memberAvailability?: Readonly<Record<string, PanelGroupMemberAvailability>>
           readonly attentionNotices?: readonly PanelGroupAttentionNotice[]
+          readonly relayChains?: readonly PanelGroupRelayChain[]
         } | undefined
         if (this.disposed) return
         this.failures = 0
@@ -566,6 +604,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
         const nextHandoffs = Array.isArray(raw?.handoffs) ? raw.handoffs : []
         const nextUserAsks = Array.isArray(raw?.userAsks) ? raw.userAsks : []
         const nextAttention = Array.isArray(raw?.attentionNotices) ? raw.attentionNotices : []
+        const nextRelays = Array.isArray(raw?.relayChains) ? raw.relayChains : []
         const nextAvailability = raw?.memberAvailability
         const nextRevision = typeof raw?.tasksRevision === 'number' ? raw.tasksRevision : 0
         const tasksRec = reconcileList(this.snapshot.tasks, nextTasks, t => t.id, taskEqual)
@@ -574,6 +613,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
         const handoffsRec = reconcileList(this.snapshot.handoffs ?? [], nextHandoffs, h => h.handoffId, handoffEqual)
         const userAsksRec = reconcileList(this.snapshot.userAsks ?? [], nextUserAsks, a => a.askId, userAskEqual)
         const attentionRec = reconcileList(this.snapshot.attentionNotices ?? [], nextAttention, n => n.id, attentionNoticeEqual)
+        const relaysRec = reconcileList(this.snapshot.relayChains ?? [], nextRelays, c => c.id, relayChainEqual)
         const availUnchanged = availabilityEqual(this.snapshot.memberAvailability, nextAvailability)
         const wasReady = this.snapshot.status === 'ready'
         const revisionOrHandoffsChanged = this.snapshot.tasksRevision !== nextRevision || handoffsRec.changed || userAsksRec.changed
@@ -586,6 +626,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           && !handoffsRec.changed
           && !userAsksRec.changed
           && !attentionRec.changed
+          && !relaysRec.changed
           && availUnchanged
         ) {
           return
@@ -599,6 +640,7 @@ export class GroupDomainSource implements GroupDomainSourceFace {
           handoffs: handoffsRec.items,
           userAsks: userAsksRec.items,
           attentionNotices: attentionRec.items,
+          relayChains: relaysRec.items,
           ...(nextAvailability === undefined ? {} : { memberAvailability: availUnchanged ? this.snapshot.memberAvailability : nextAvailability }),
           fetchedAt: Date.now(),
         }

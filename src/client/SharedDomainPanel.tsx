@@ -39,6 +39,8 @@ import type {
   PanelGroupBoardEntry,
   PanelGroupHandoff,
   PanelGroupHandoffPolicy,
+  PanelGroupRelayChain,
+  PanelGroupRelayNode,
   PanelGroupReplyPost,
   PanelGroupTask,
   PanelGroupTurnActivity,
@@ -69,7 +71,7 @@ import {
   type MenuEntry,
   type StateDotState,
 } from './panel-chrome.tsx'
-import { formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
+import { formatPanelDuration, formatTurnTime, formatTurnTimeTitle } from './panel-time.ts'
 
 export interface SharedDomainHighlight {
   readonly kind: 'task' | 'board' | 'handoff'
@@ -1041,7 +1043,200 @@ const styles = {
     lineHeight: 1.4,
     color: 'var(--dsw-alias-state-error-label)',
   },
+  relaySection: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 8,
+    paddingBottom: 10,
+    borderBottom: '0.5px solid var(--dsw-alias-border-l2)',
+  },
+  relayHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  relayTitle: {
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 600,
+    color: 'var(--dsw-alias-label-primary)',
+  },
+  relayCount: {
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  relayCard: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+    padding: '8px 10px',
+    borderRadius: CARD_RADIUS,
+    border: CARD_BORDER,
+    background: CARD_SURFACE,
+    minWidth: 0,
+  },
+  relayCardActive: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+    padding: '8px 10px',
+    borderRadius: CARD_RADIUS,
+    border: '0.5px solid var(--dsw-alias-state-info-secondary, var(--dsw-alias-border-l2))',
+    background: CARD_SURFACE,
+    minWidth: 0,
+  },
+  relayCardTop: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+    minWidth: 0,
+  },
+  relayCardTitle: {
+    margin: 0,
+    fontSize: FONT_SIZE_SMALL,
+    fontWeight: 500,
+    lineHeight: '18px',
+    color: 'var(--dsw-alias-label-primary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+    flex: 1,
+  },
+  relayCardMeta: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 4,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontVariantNumeric: 'tabular-nums',
+    flexWrap: 'wrap',
+  },
+  relayNodesRow: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 4,
+    minWidth: 0,
+  },
+  relayNodeArrow: {
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-quaternary, var(--dsw-alias-label-tertiary))',
+    userSelect: 'none',
+    flex: 'none',
+  },
+  relayNodePill: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '100%',
+    padding: '2px 6px',
+    borderRadius: 'var(--dsw-radius-xs, 4px)',
+    border: '0.5px solid var(--dsw-alias-border-l2)',
+    background: 'var(--dsw-alias-bg-base)',
+    color: 'var(--dsw-alias-label-secondary)',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    minWidth: 0,
+  },
+  relayNodePillRunning: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '100%',
+    padding: '2px 6px',
+    borderRadius: 'var(--dsw-radius-xs, 4px)',
+    border: '0.5px solid var(--dsw-alias-state-info-secondary, var(--dsw-alias-border-l2))',
+    background: 'var(--dsw-alias-state-info-tertiary, var(--dsw-alias-bg-base))',
+    color: 'var(--dsw-alias-label-primary)',
+    fontWeight: 500,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    minWidth: 0,
+  },
+  relayNodePillWaiting: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '100%',
+    padding: '2px 6px',
+    borderRadius: 'var(--dsw-radius-xs, 4px)',
+    border: '0.5px solid var(--dsw-alias-state-warn-secondary, var(--dsw-alias-border-l2))',
+    background: 'var(--dsw-alias-state-warn-tertiary, var(--dsw-alias-bg-base))',
+    color: 'var(--dsw-alias-state-warn-label, var(--dsw-alias-label-primary))',
+    fontWeight: 500,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    minWidth: 0,
+  },
+  relayNodeBtn: {
+    cursor: 'pointer',
+    font: 'inherit',
+  },
+  relayNodeName: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+  },
+  relayNodeSuffix: {
+    fontSize: FONT_SIZE_MICRO,
+    color: 'var(--dsw-alias-label-tertiary)',
+    flex: 'none',
+  },
+  relayFoldBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    padding: '2px 6px',
+    borderRadius: 'var(--dsw-radius-xs, 4px)',
+    border: '0.5px dashed var(--dsw-alias-border-l2)',
+    background: 'transparent',
+    color: 'var(--dsw-alias-label-tertiary)',
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    cursor: 'pointer',
+    flex: 'none',
+  },
+  relaySummary: {
+    margin: 0,
+    fontSize: FONT_SIZE_MICRO,
+    lineHeight: '16px',
+    color: 'var(--dsw-alias-label-tertiary)',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
 } satisfies Record<string, CSSProperties>
+
+const RELAY_COMPLETED_TTL_MS = 5 * 60 * 1000
+const RELAY_COLLAPSE_THRESHOLD = 5
+
+function relayNodeDotState(state: PanelGroupRelayNode['state']): StateDotState {
+  switch (state) {
+    case 'running': return 'ongoing'
+    case 'queued':
+    case 'awaiting-approval': return 'warning'
+    case 'error':
+    case 'aborted': return 'error'
+    case 'completed': return 'done'
+  }
+}
+
+function relayChainTagTone(state: PanelGroupRelayChain['state']): 'warning' | 'neutral' {
+  return state === 'queued' || state === 'awaiting-approval' ? 'warning' : 'neutral'
+}
+
+function relayChainStateLabel(state: PanelGroupRelayChain['state'], t: PanelTranslate): string {
+  switch (state) {
+    case 'running': return t('relayStateRunning')
+    case 'queued': return t('relayStateQueued')
+    case 'awaiting-approval': return t('relayStateAwaitingApproval')
+    case 'completed': return t('relayStateCompleted')
+  }
+}
 
 function taskDotState(status: PanelGroupTask['status']): StateDotState {
   switch (status) {
@@ -2073,11 +2268,13 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const [upgradingPolicy, setUpgradingPolicy] = useState(false)
   const [disablingPolicies, setDisablingPolicies] = useState<ReadonlySet<string>>(() => new Set())
   const [dismissingNotices, setDismissingNotices] = useState<ReadonlySet<string>>(() => new Set())
+  const [expandedRelayChains, setExpandedRelayChains] = useState<ReadonlySet<string>>(() => new Set())
   const [policyActionError, setPolicyActionError] = useState<string | undefined>(undefined)
   useEffect(() => {
     setPendingUpgrade(undefined)
     setPolicyActionError(undefined)
     setDismissingNotices(new Set())
+    setExpandedRelayChains(new Set())
   }, [domain])
   /** D138: Non-transient approve rejections latch the button disabled with reason until task/handoff state changes. */
   const [rejectedHandoffs, setRejectedHandoffs] = useState<ReadonlyMap<string, {
@@ -2487,7 +2684,43 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     }
   }, [actionBusy, onPurgeTask, pendingPurgeTask])
 
+  const [relayTick, setRelayTick] = useState<{
+    readonly domain: GroupDomainSourceFace
+    readonly fetchedAt: number | undefined
+    readonly offsetMs: number
+  }>({ domain, fetchedAt: snap.fetchedAt, offsetMs: 0 })
+  const relayTickOffsetMs = relayTick.domain === domain && relayTick.fetchedAt === snap.fetchedAt
+    ? relayTick.offsetMs
+    : 0
   const now = snap.fetchedAt ?? Date.now()
+  const relayNow = snap.fetchedAt !== undefined ? snap.fetchedAt + relayTickOffsetMs : Date.now()
+  const visibleRelayChains = useMemo(() => {
+    const raw = snap.relayChains ?? []
+    if (raw.length === 0) return []
+    return raw.filter(c => c.state !== 'completed' || (relayNow - (c.completedAt ?? c.updatedAt)) <= RELAY_COMPLETED_TTL_MS)
+  }, [relayNow, snap.relayChains])
+  const hasVisibleRelays = visibleRelayChains.length > 0
+  const hasActiveVisibleRelay = visibleRelayChains.some(c => c.state !== 'completed')
+  // D210 M1: Keep running elapsed duration and 5-min completed TTL fresh locally while
+  // `GroupDomainSource` reuses the same snapshot reference across unchanged polls (zero timers when empty).
+  useEffect(() => {
+    if (!hasVisibleRelays) return
+    const fetchedAt = snap.fetchedAt
+    const startedAt = Date.now()
+    const intervalMs = hasActiveVisibleRelay ? 1_000 : 15_000
+    const id = setInterval(() => {
+      setRelayTick({ domain, fetchedAt, offsetMs: Math.max(0, Date.now() - startedAt) })
+    }, intervalMs)
+    return () => { clearInterval(id) }
+  }, [domain, snap.fetchedAt, snap.relayChains, hasVisibleRelays, hasActiveVisibleRelay])
+  const toggleRelayChain = useCallback((chainId: string) => {
+    setExpandedRelayChains(prev => {
+      const next = new Set(prev)
+      if (next.has(chainId)) next.delete(chainId)
+      else next.add(chainId)
+      return next
+    })
+  }, [])
   const nonEmptyBoardsCount = useMemo(
     () => snap.boards.filter(b => (b.entries?.length ?? 0) > 0 || b.content.trim() !== '').length,
     [snap.boards],
@@ -3230,7 +3463,144 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           </section>
         ) : null}
 
-        {/* D116 Block C / D174 / D204: Tier-2 persistent attention notices (member error/abort, 2h cap, ignored handoffs, auto-handoff trace) — never steals focus or pops modals. */}
+        {/* D210: Active & recently completed (5 min) multi-Bot relay chains — pure derived live workflow view. */}
+        {visibleRelayChains.length > 0 ? (() => {
+          const hasRunningRelay = visibleRelayChains.some(c => c.state === 'running')
+          const hasActiveRelay = visibleRelayChains.some(c => c.state !== 'completed')
+          const sectionDot: StateDotState = hasRunningRelay ? 'ongoing' : hasActiveRelay ? 'warning' : 'done'
+          const renderRelayNode = (chainId: string, node: PanelGroupRelayNode): ReactNode => {
+            const pillStyle = node.state === 'running'
+              ? styles.relayNodePillRunning
+              : (node.state === 'queued' || node.state === 'awaiting-approval')
+                  ? styles.relayNodePillWaiting
+                  : styles.relayNodePill
+            const suffix = node.state === 'queued'
+              ? t('relayNodeQueuedSuffix')
+              : node.state === 'awaiting-approval'
+                  ? t('relayNodeApprovalSuffix')
+                  : undefined
+            const canJumpNode = node.jumpSeq !== undefined && onJumpToPost !== undefined
+            const inner = (
+              <>
+                <StateDot state={relayNodeDotState(node.state)} />
+                <span style={styles.relayNodeName}>{node.name}</span>
+                {suffix !== undefined ? <span style={styles.relayNodeSuffix}>{suffix}</span> : null}
+              </>
+            )
+            if (canJumpNode) {
+              return (
+                <button
+                  key={`${chainId}:${node.step}`}
+                  type="button"
+                  style={{ ...pillStyle, ...styles.relayNodeBtn }}
+                  title={t('relayNodeJumpTitle', { name: node.name })}
+                  data-relay-node={`${chainId}:${node.step}`}
+                  data-relay-node-state={node.state}
+                  onClick={() => { onJumpToPost(node.jumpSeq!) }}
+                >
+                  {inner}
+                </button>
+              )
+            }
+            return (
+              <span
+                key={`${chainId}:${node.step}`}
+                style={pillStyle}
+                data-relay-node={`${chainId}:${node.step}`}
+                data-relay-node-state={node.state}
+              >
+                {inner}
+              </span>
+            )
+          }
+          return (
+            <section
+              style={styles.relaySection}
+              data-shared-domain-section="relay-chains"
+              data-relay-chain-count={visibleRelayChains.length}
+            >
+              <div style={styles.relayHeader}>
+                <StateDot state={sectionDot} />
+                <span style={styles.relayTitle}>
+                  {hasActiveRelay ? t('relaySectionActiveHeading') : t('relaySectionRecentHeading')}
+                </span>
+                <span style={styles.relayCount} data-relay-chain-badge="">
+                  ({visibleRelayChains.length})
+                </span>
+              </div>
+              {visibleRelayChains.map((chain) => {
+                const isLong = chain.nodes.length > RELAY_COLLAPSE_THRESHOLD
+                const isExpanded = expandedRelayChains.has(chain.id)
+                const hiddenCount = isLong && !isExpanded ? chain.nodes.length - 3 : 0
+                const shownNodes: readonly (PanelGroupRelayNode | 'fold')[] = hiddenCount > 0
+                  ? [chain.nodes[0]!, 'fold', chain.nodes[chain.nodes.length - 2]!, chain.nodes[chain.nodes.length - 1]!]
+                  : chain.nodes
+                const elapsedMs = Math.max(0, (chain.completedAt ?? relayNow) - chain.startedAt)
+                const showSummary = chain.summary !== undefined && chain.summary.trim() !== '' && chain.summary.trim() !== chain.title.trim()
+                return (
+                  <div
+                    key={chain.id}
+                    style={chain.state === 'running' ? styles.relayCardActive : styles.relayCard}
+                    data-relay-chain={chain.id}
+                    data-relay-state={chain.state}
+                  >
+                    <div style={styles.relayCardTop}>
+                      <p style={styles.relayCardTitle} title={chain.title}>{chain.title}</p>
+                      <Tag tone={relayChainTagTone(chain.state)}>
+                        {relayChainStateLabel(chain.state, t)}
+                      </Tag>
+                    </div>
+                    <div style={styles.relayCardMeta}>
+                      <span>{t('relayHopCount', { count: chain.hopCount })}</span>
+                      <MetaDot style={META_DOT_INLINE_STYLE} />
+                      <span data-relay-elapsed={chain.id}>{formatPanelDuration(t, elapsedMs)}</span>
+                      {chain.state === 'completed' ? (
+                        <>
+                          <MetaDot style={META_DOT_INLINE_STYLE} />
+                          <span title={formatTurnTimeTitle(t, { at: chain.completedAt ?? chain.updatedAt }, relayNow)}>
+                            {formatTurnTime(t, { at: chain.completedAt ?? chain.updatedAt }, relayNow)}
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
+                    <div style={styles.relayNodesRow} data-relay-nodes={chain.id}>
+                      {shownNodes.map((item, idx) => (
+                        <span key={item === 'fold' ? `${chain.id}:fold` : `${chain.id}:slot:${item.step}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%' }}>
+                          {idx > 0 ? <span style={styles.relayNodeArrow} aria-hidden="true">→</span> : null}
+                          {item === 'fold' ? (
+                            <button
+                              type="button"
+                              style={styles.relayFoldBtn}
+                              data-relay-expand={chain.id}
+                              onClick={() => { toggleRelayChain(chain.id) }}
+                            >
+                              {t('relayHiddenSteps', { count: hiddenCount })}
+                            </button>
+                          ) : renderRelayNode(chain.id, item)}
+                        </span>
+                      ))}
+                      {isLong && isExpanded ? (
+                        <button
+                          type="button"
+                          style={styles.relayFoldBtn}
+                          data-relay-collapse={chain.id}
+                          onClick={() => { toggleRelayChain(chain.id) }}
+                        >
+                          {t('boardCollapse')}
+                        </button>
+                      ) : null}
+                    </div>
+                    {showSummary ? (
+                      <p style={styles.relaySummary} title={chain.summary}>{chain.summary}</p>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </section>
+          )
+        })() : null}
+
+        {/* D116 Block C / D174 / D204 / D210: Tier-2 persistent attention notices (member error/abort, 2h cap, ignored handoffs, auto-handoff failure) — never steals focus or pops modals. */}
         {attentionNotices.length > 0 ? (() => {
           const alertNotices = attentionNotices.filter(n => n.kind !== 'auto-handoff')
           const hasAlertNotice = alertNotices.length > 0

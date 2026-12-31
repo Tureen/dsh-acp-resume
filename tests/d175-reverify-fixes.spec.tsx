@@ -646,39 +646,38 @@ describe('D175 · 2.2.0 Kiro Re-Verification Fixes', () => {
         ],
       })
 
-      // L3: Auto-handoff twice (no presence needed in 2.3.2) → disable policy ("关闭免批") → notice vanishes → re-enable same pair → count resets to 0 & starts at 1!
+      // L3 + D210: Routine auto-handoffs stay out of Tier-2 "需要你知道" (never flood attention notices),
+      // while disabling / re-adding the policy continues to gate approval cleanly.
       scenario = 'clock-and-l3'
       await pool.postToGroupRoom(group.id, '@BotA 首次自动')
       await flushAsync(80)
       await pool.postToGroupRoom(group.id, '@BotA 二次自动')
       await flushAsync(80)
-      expect(pool.getGroupDomain(group.id).attentionNotices.find(n => n.kind === 'auto-handoff')?.count).toBe(2)
+      expect(pool.getGroupDomain(group.id).attentionNotices.filter(n => n.kind === 'auto-handoff')).toHaveLength(0)
+      expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'approved' && h.approvalMode === 'auto-policy')).toHaveLength(2)
 
-      // Disable policy -> aggregated notice MUST disappear!
+      // Disable policy -> still zero auto-handoff notices.
       pool.updateGroup(group.id, { handoffPolicies: [] })
       expect(pool.getGroupDomain(group.id).attentionNotices.filter(n => n.kind === 'auto-handoff')).toHaveLength(0)
 
-      // Re-add same pair -> zero stale notice before new auto-handoff, and next auto-handoff counts cleanly as 1!
+      // Re-add same pair -> auto-approves cleanly and still produces zero routine attention clutter.
       pool.updateGroup(group.id, {
         handoffPolicies: [
           { id: 'p-ab-new', fromBotId: botA.id, toBotId: botB.id, mode: 'auto-when-viewing', maxAutoHops: 2, enabled: true },
         ],
       })
-      expect(pool.getGroupDomain(group.id).attentionNotices.filter(n => n.kind === 'auto-handoff')).toHaveLength(0)
       await pool.postToGroupRoom(group.id, '@BotA 重配后首次')
       await flushAsync(80)
-      const reAddedNotices = pool.getGroupDomain(group.id).attentionNotices.filter(n => n.kind === 'auto-handoff')
-      expect(reAddedNotices).toHaveLength(1)
-      expect(reAddedNotices[0]!.count).toBe(1)
+      expect(pool.getGroupDomain(group.id).attentionNotices.filter(n => n.kind === 'auto-handoff')).toHaveLength(0)
+      expect(pool.getGroupDomain(group.id).handoffs.filter(h => h.state === 'approved' && h.policyId === 'p-ab-new')).toHaveLength(1)
 
-      // L4: Target Bot settles with `stopReason: 'error'` → NOT counted as auto-handoff success; surfaces `auto-handoff-failed`!
+      // L4: Target Bot settles with `stopReason: 'error'` → surfaces `auto-handoff-failed` in "需要你知道"!
       scenario = 'l4-error'
       l4FailB = true
       await pool.postToGroupRoom(group.id, '@BotA 目标报错测试')
       await flushAsync(100)
       const l4Notices = pool.getGroupDomain(group.id).attentionNotices
-      // Success count stays 1 (NOT incremented to 2!)
-      expect(l4Notices.find(n => n.kind === 'auto-handoff')?.count).toBe(1)
+      expect(l4Notices.filter(n => n.kind === 'auto-handoff')).toHaveLength(0)
       expect(l4Notices.some(n => n.kind === 'auto-handoff-failed')).toBe(true)
       l4FailB = false
 
