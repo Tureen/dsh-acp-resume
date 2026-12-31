@@ -14,14 +14,18 @@
  * 6. `SharedDomainPanel` UI: section heading switches active vs recent, node pills jump to post seq,
  *    >5-node chains collapse middle hops with expand/collapse toggle, >5-min completed chains hide,
  *    and strict D101-B read-only invariant (zero form controls).
+ * 7. D210 M1 fake-timers regression: running relay elapsed timer advances & completed chains expire
+ *    after 5 min even with a frozen snapshot (`fetchedAt` unchanged), and zero timers remain when empty.
+ * 8. D210 M2 cold-start reconnect regression: sleeping target Bot blocked inside `session/load`
+ *    (`this.starting`) still projects `state: 'running'` in `relayChains` instead of vanishing/flashing.
  *
  * @module dsh-acp-resume/tests/d210-relay-chains-and-auto-handoff-denoise
  */
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ReactNode } from 'react'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
@@ -594,5 +598,174 @@ describe('D210 · Auto-handoff denoising & live multi-Bot relay chains', () => {
     const view2 = render(<SharedDomainPanel domain={domain2} wide onJumpToPost={onJumpToPost} t={tZh} />)
     expect(view2.container.querySelector('[data-shared-domain-section="relay-chains"]')?.textContent).toContain('最近接力')
     view2.unmount()
+  })
+
+  it('⑦ D210 M1: frozen snapshot still ticks running relay elapsed duration, expires completed chains past 5m TTL, and leaves zero timers when empty', () => {
+    vi.useFakeTimers()
+    try {
+      const t0 = 1_800_000_000_000
+      vi.setSystemTime(t0)
+
+      const runningChain: PanelGroupRelayChain = {
+        id: 'relay:run:10:c2:12',
+        state: 'running',
+        title: '长耗时进行中接力',
+        hopCount: 1,
+        startedAt: t0 - 10_000,
+        updatedAt: t0 - 2_000,
+        nodes: [
+          { step: 1, chatId: 'c1', name: '设计师', state: 'completed', jumpSeq: 11, at: t0 - 8_000 },
+          { step: 2, chatId: 'c2', name: '验证员', state: 'running', jumpSeq: 12, at: t0 - 2_000 },
+        ],
+      }
+      const almostExpiredDone: PanelGroupRelayChain = {
+        id: 'relay:done:20:c2:22',
+        state: 'completed',
+        title: '4分钟前刚完成的接力',
+        hopCount: 1,
+        startedAt: t0 - 270_000,
+        updatedAt: t0 - 240_000,
+        completedAt: t0 - 240_000,
+        nodes: [
+          { step: 1, chatId: 'c1', name: '设计师', state: 'completed', jumpSeq: 21, at: t0 - 255_000 },
+          { step: 2, chatId: 'c2', name: '验证员', state: 'completed', jumpSeq: 22, at: t0 - 240_000 },
+        ],
+      }
+
+      // Case A: frozen snapshot (`fetchedAt` never updates) with running + completed chains
+      const frozenSnap: GroupDomainSnapshot = {
+        status: 'ready',
+        tasksRevision: 1,
+        tasks: [],
+        deletedTasks: [],
+        boards: [],
+        handoffs: [],
+        attentionNotices: [],
+        relayChains: [runningChain, almostExpiredDone],
+        fetchedAt: t0,
+      }
+      const domain1: GroupDomainSourceFace = { subscribe: () => () => {}, getSnapshot: () => frozenSnap, refresh: async () => {} }
+      const view1 = render(<SharedDomainPanel domain={domain1} wide t={tZh} />)
+      expect(view1.container.querySelector(`[data-relay-elapsed="${runningChain.id}"]`)?.textContent).toBe('10秒')
+      expect(view1.container.querySelector('[data-shared-domain-section="relay-chains"]')?.getAttribute('data-relay-chain-count')).toBe('2')
+
+      // Advance 65s without emitting a new snapshot -> elapsed ticks 10秒 -> 1分15秒, and 4m-old completed chain auto-expires (>5m)!
+      act(() => { vi.advanceTimersByTime(65_000) })
+      expect(view1.container.querySelector(`[data-relay-elapsed="${runningChain.id}"]`)?.textContent).toBe('1分15秒')
+      expect(view1.container.querySelector('[data-shared-domain-section="relay-chains"]')?.getAttribute('data-relay-chain-count')).toBe('1')
+      expect(view1.container.textContent).not.toContain('4分钟前刚完成的接力')
+      view1.unmount()
+
+      // Case B: completed-only relay expires on 15s tick and tears down all intervals once empty
+      vi.setSystemTime(t0)
+      const doneOnlySnap: GroupDomainSnapshot = { ...frozenSnap, relayChains: [almostExpiredDone], fetchedAt: t0 }
+      const domain2: GroupDomainSourceFace = { subscribe: () => () => {}, getSnapshot: () => doneOnlySnap, refresh: async () => {} }
+      const view2 = render(<SharedDomainPanel domain={domain2} wide t={tZh} />)
+      expect(view2.container.querySelector('[data-shared-domain-section="relay-chains"]')?.textContent).toContain('最近接力')
+      expect(vi.getTimerCount()).toBe(1)
+
+      act(() => { vi.advanceTimersByTime(75_000) })
+      expect(view2.container.querySelector('[data-shared-domain-section="relay-chains"]')).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+      view2.unmount()
+
+      // Case C: empty relayChains registers ZERO timers
+      const emptySnap: GroupDomainSnapshot = { ...frozenSnap, relayChains: [], fetchedAt: t0 }
+      const domain3: GroupDomainSourceFace = { subscribe: () => () => {}, getSnapshot: () => emptySnap, refresh: async () => {} }
+      const view3 = render(<SharedDomainPanel domain={domain3} wide t={tZh} />)
+      expect(view3.container.querySelector('[data-shared-domain-section="relay-chains"]')).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+      view3.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('⑧ D210 M2: sleeping handoff target reconnecting inside session/load (this.starting) stays running in relayChains without hiding or flashing', async () => {
+    const dir = makeTempDir('d210-cold-reconnect-')
+    const holdA = join(dir, 'hold-a')
+    const loadReady = join(dir, 'load-ready')
+    const loadGo = join(dir, 'load-go')
+    const bridge = new MainContextBridge(() => [])
+    bridges.push(bridge)
+
+    const makeSpec = (name: string, env: Record<string, string>): BackendSpec => ({
+      name,
+      description: `Mock ACP (${name})`,
+      specBase: {
+        command: process.execPath,
+        args: [MOCK_ACP],
+        permission: 'reject',
+        env: { MOCK_SESSION_STORE: join(dir, `${name}-sessions.json`), ...env },
+        disposeEofGraceMs: 200,
+        disposeGraceMs: 500,
+        spawn: nodeSpawn,
+      },
+    })
+
+    const pool = new AcpSessionPool({
+      specBase: makeSpec('default', {}).specBase,
+      backends: new Map([
+        ['a', makeSpec('a', { MOCK_TEXT: 'A 已交付设计', MOCK_PROMPT_HOLD: holdA })],
+        ['b', makeSpec('b', { MOCK_TEXT: 'B 冷启恢复并完成验证', MOCK_LOAD_READY: loadReady, MOCK_LOAD_GO: loadGo })],
+      ]),
+      registryPath: join(dir, 'registry.json'),
+      idleTimeoutMs: 60_000,
+      mainContextBridge: bridge,
+    })
+    pools.push(pool)
+
+    const botA = pool.createBot({ name: '设计师', backend: 'a', defaultCwd: dir })
+    const botB = pool.createBot({ name: '冷启员', backend: 'b', defaultCwd: dir })
+    const chatA = (await pool.startBotChat(botA.id)).chatId
+    const chatB = (await pool.startBotChat(botB.id)).chatId
+    const group = pool.createGroup({
+      name: '冷启重连验证群',
+      defaultCwd: dir,
+      hostChatId: chatA,
+      members: [{ chatId: chatA }, { chatId: chatB }],
+    })
+    pool.updateGroup(group.id, { handoffDefaultMode: 'auto' })
+
+    // Release B so it has no live process (`this.live` empty) and must reconnect via `session/load`.
+    await pool.close(chatB)
+    expect(pool.chatInfo(chatB)?.active).toBe(false)
+
+    // Hold A mid-turn to issue `propose_handoff` -> releasing A triggers auto-handoff to sleeping B.
+    writeFileSync(holdA, 'hold')
+    const wakeA = pool.postToGroupRoom(group.id, '@设计师 完成后自动交接给休眠的冷启员')
+    await waitUntil(() => pool.chatInfo(chatA)?.inFlight !== undefined)
+    const grantA = await bridge.issueGroup(chatA)
+    const propRes = await mcpCall(grantA.url, grantA.token, 'propose_handoff', {
+      target: '冷启员',
+      summary: '冷启恢复核验',
+      context: '请从休眠恢复并验收',
+    })
+    expect(propRes.isError).toBe(false)
+    unlinkSync(holdA)
+    await Promise.all(wakeA.wakes)
+
+    // Wait until B is deterministically paused inside `session/load` (`this.starting` active, `this.live` empty).
+    await waitUntil(() => existsSync(loadReady), 10_000)
+    expect(pool.chatInfo(chatB)?.active).toBe(false)
+
+    const domReconnecting = pool.getGroupDomain(group.id)
+    expect(domReconnecting.relayChains).toHaveLength(1)
+    expect(domReconnecting.relayChains[0]!.state).toBe('running')
+    expect(domReconnecting.relayChains[0]!.nodes.map(n => `${n.name}:${n.state}`)).toEqual([
+      '设计师:completed',
+      '冷启员:running',
+    ])
+
+    // Release `session/load` -> B finishes its turn and transitions cleanly to `completed`.
+    writeFileSync(loadGo, 'go')
+    await waitUntil(() => pool.getGroupDomain(group.id).relayChains.some(c => c.state === 'completed'), 10_000)
+    const domDone = pool.getGroupDomain(group.id)
+    expect(domDone.relayChains).toHaveLength(1)
+    expect(domDone.relayChains[0]!.state).toBe('completed')
+    expect(domDone.relayChains[0]!.nodes.map(n => `${n.name}:${n.state}`)).toEqual([
+      '设计师:completed',
+      '冷启员:completed',
+    ])
   })
 })

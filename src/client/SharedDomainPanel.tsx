@@ -2684,12 +2684,35 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
     }
   }, [actionBusy, onPurgeTask, pendingPurgeTask])
 
+  const [relayTick, setRelayTick] = useState<{
+    readonly domain: GroupDomainSourceFace
+    readonly fetchedAt: number | undefined
+    readonly offsetMs: number
+  }>({ domain, fetchedAt: snap.fetchedAt, offsetMs: 0 })
+  const relayTickOffsetMs = relayTick.domain === domain && relayTick.fetchedAt === snap.fetchedAt
+    ? relayTick.offsetMs
+    : 0
   const now = snap.fetchedAt ?? Date.now()
+  const relayNow = snap.fetchedAt !== undefined ? snap.fetchedAt + relayTickOffsetMs : Date.now()
   const visibleRelayChains = useMemo(() => {
     const raw = snap.relayChains ?? []
     if (raw.length === 0) return []
-    return raw.filter(c => c.state !== 'completed' || (now - (c.completedAt ?? c.updatedAt)) <= RELAY_COMPLETED_TTL_MS)
-  }, [now, snap.relayChains])
+    return raw.filter(c => c.state !== 'completed' || (relayNow - (c.completedAt ?? c.updatedAt)) <= RELAY_COMPLETED_TTL_MS)
+  }, [relayNow, snap.relayChains])
+  const hasVisibleRelays = visibleRelayChains.length > 0
+  const hasActiveVisibleRelay = visibleRelayChains.some(c => c.state !== 'completed')
+  // D210 M1: Keep running elapsed duration and 5-min completed TTL fresh locally while
+  // `GroupDomainSource` reuses the same snapshot reference across unchanged polls (zero timers when empty).
+  useEffect(() => {
+    if (!hasVisibleRelays) return
+    const fetchedAt = snap.fetchedAt
+    const startedAt = Date.now()
+    const intervalMs = hasActiveVisibleRelay ? 1_000 : 15_000
+    const id = setInterval(() => {
+      setRelayTick({ domain, fetchedAt, offsetMs: Math.max(0, Date.now() - startedAt) })
+    }, intervalMs)
+    return () => { clearInterval(id) }
+  }, [domain, snap.fetchedAt, snap.relayChains, hasVisibleRelays, hasActiveVisibleRelay])
   const toggleRelayChain = useCallback((chainId: string) => {
     setExpandedRelayChains(prev => {
       const next = new Set(prev)
@@ -3512,7 +3535,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                 const shownNodes: readonly (PanelGroupRelayNode | 'fold')[] = hiddenCount > 0
                   ? [chain.nodes[0]!, 'fold', chain.nodes[chain.nodes.length - 2]!, chain.nodes[chain.nodes.length - 1]!]
                   : chain.nodes
-                const elapsedMs = Math.max(0, (chain.completedAt ?? now) - chain.startedAt)
+                const elapsedMs = Math.max(0, (chain.completedAt ?? relayNow) - chain.startedAt)
                 const showSummary = chain.summary !== undefined && chain.summary.trim() !== '' && chain.summary.trim() !== chain.title.trim()
                 return (
                   <div
@@ -3530,12 +3553,12 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                     <div style={styles.relayCardMeta}>
                       <span>{t('relayHopCount', { count: chain.hopCount })}</span>
                       <MetaDot style={META_DOT_INLINE_STYLE} />
-                      <span>{formatPanelDuration(t, elapsedMs)}</span>
+                      <span data-relay-elapsed={chain.id}>{formatPanelDuration(t, elapsedMs)}</span>
                       {chain.state === 'completed' ? (
                         <>
                           <MetaDot style={META_DOT_INLINE_STYLE} />
-                          <span title={formatTurnTimeTitle(t, { at: chain.completedAt ?? chain.updatedAt }, now)}>
-                            {formatTurnTime(t, { at: chain.completedAt ?? chain.updatedAt }, now)}
+                          <span title={formatTurnTimeTitle(t, { at: chain.completedAt ?? chain.updatedAt }, relayNow)}>
+                            {formatTurnTime(t, { at: chain.completedAt ?? chain.updatedAt }, relayNow)}
                           </span>
                         </>
                       ) : null}

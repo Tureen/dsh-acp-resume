@@ -2689,4 +2689,8 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
      - 仅收录多 Bot 接力（`nodes.length >= 2`）：`running`（链尾在途）、`queued`（目标正忙排队接棒）、多跳后撞闸门的 `awaiting-approval`（要求源回复本身已有前置交接，避免重复单跳「待你拍板」卡），以及正常结算后保留 **5 分钟**（`GROUP_RELAY_COMPLETED_TTL_MS = 300_000`）的叶节点 `completed` 链。
      - 单 Bot 普通问答不入链；已有后继回复/在途/排队/多跳待批的中间回复不重复出卡；往返循环按 `reply.seq` 去重保留真实经过节点；标题优先取关联工作事项标题（不露内部 `T-N`），无任务时回落首轮触发帖正文或最新交接摘要。
   3. **右栏只读接力视图与引用稳定**（`src/client/SharedDomainPanel.tsx`、`src/client/workbench-source.ts`）：置于「待你拍板」下方、「需要你知道」上方，无接力时零占位；仅剩刚完成链时标题切换为「最近接力」，并按客户端时钟过滤超时 5 分钟的已完成链；>5 节点的长链默认折叠中间跳数支持一键展开/收起，点击节点直达对应群流回复；零表单写控件，严守 D101-B 共享域只读边界。
+- **D210 一轮复验收口（2026-12-31，2.6.0，M1/M2/L1）**：
+  - **M1（接力实时计时与 5 分钟 TTL 本地推进）**：`SharedDomainPanel` 在存在可见接力链时启动按需相对偏移定时器（含进行中链 1s、仅刚完成链 15s、无可见接力零定时器并即时清理），以 `snap.fetchedAt + relayTickOffsetMs` 驱动持续耗时与 5 分钟已完成链自动移出，在不破坏 `GroupDomainSource` 引用稳定性的前提下消除耗时停摆。
+  - **M2（冷启重连窗口接力链不隐藏/不闪屏）**：`pool.ts` `OpenWindow` 纯加法记录重连期间的 `groupId`/`startedAt`/`inReplyToSeq`，`getGroupDomain` 构造 `inFlightByChat` 时在 `this.live` 未就绪或未置 `busy` 期间同步纳入 `this.starting` 窗口，消除休眠成员 `session/load`/`thread/resume` 冷启期间接力链消失或闪烁回 `completed`。
+  - **L1（过时注释清理）**：更新 `pool.ts` 3 处关于 `auto-handoff` 留在「需要你知道」的旧注释，注明常规免批已于 D210 退役、过滤器仅作历史兼容保留。
 

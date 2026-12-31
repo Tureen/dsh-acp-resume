@@ -977,6 +977,10 @@ export interface InFlightTurn {
 interface OpenWindow {
   readonly promise: Promise<unknown>
   readonly controller: AbortController
+  /** D210 M2: Group-turn metadata populated while a sleeping member reconnects (`session/load` / `thread/resume`) so relay chains stay `running` instead of flashing. */
+  readonly groupId?: string
+  readonly startedAt?: number
+  readonly inReplyToSeq?: number
 }
 
 interface RegistryFile {
@@ -2963,6 +2967,7 @@ export class AcpSessionPool {
       const released = `acp-resume: chat ${chatId} was released before the prompt started`
       // Claim the open window BEFORE awaiting: a concurrent send on this chat
       // must be rejected above, not leak a second connection.
+      const reconnectStartedAt = Date.now()
       const controller = new AbortController()
       const reconnect = (async (): Promise<{ readonly freshSessionReason: FreshSessionReason | undefined; readonly rebuilt: boolean }> => {
         const forceFresh = (this.consecutiveErrorTurns.get(chatId) ?? 0) >= CONSECUTIVE_ERROR_FRESH_SESSION_THRESHOLD
@@ -3015,7 +3020,13 @@ export class AcpSessionPool {
         this.track(chatId, opened.conn, this.botOverrideFor(entry.botId, this.backendName(entry)))
         return { freshSessionReason: opened.freshSessionReason, rebuilt: opened.rebuilt === true }
       })()
-      this.starting.set(chatId, { promise: reconnect, controller })
+      this.starting.set(chatId, {
+        promise: reconnect,
+        controller,
+        ...(hooks.groupId === undefined ? {} : { groupId: hooks.groupId }),
+        startedAt: reconnectStartedAt,
+        ...(hooks.inReplyToSeq === undefined ? {} : { inReplyToSeq: hooks.inReplyToSeq }),
+      })
       try {
         const openedResult = await reconnect
         freshSessionReason = openedResult.freshSessionReason
@@ -4982,6 +4993,16 @@ export class AcpSessionPool {
           startedAt: live.inFlight.startedAt,
           ...(live.inFlight.inReplyToSeq === undefined ? {} : { inReplyToSeq: live.inFlight.inReplyToSeq }),
         })
+      } else {
+        // D210 M2: Include sleeping members currently reconnecting (`session/load` / `thread/resume`)
+        // so the relay chain stays `running` across the cold-start window instead of vanishing or flashing.
+        const opening = this.starting.get(member.chatId)
+        if (opening !== undefined && opening.groupId === groupId && opening.startedAt !== undefined) {
+          inFlightByChat.set(member.chatId, {
+            startedAt: opening.startedAt,
+            ...(opening.inReplyToSeq === undefined ? {} : { inReplyToSeq: opening.inReplyToSeq }),
+          })
+        }
       }
       const queue = this.queuedSendsByChat.get(member.chatId)
       if (queue !== undefined) {
@@ -9215,7 +9236,7 @@ export class AcpSessionPool {
     // non-deleted `expired`) PLUS pending Bot `ask_user` prompts awaiting human reply.
     const blocked = taskSnap.active.filter(t => t.status === 'blocked' && !isTaskBlockedOnPrerequisite(t, allTasks)).length
     const decisionCount = pendingHandoffs.length + activeExpiredHandoffs.length + pendingUserAsks.length
-    // D174: Successful `auto-handoff` notices are informational in "需要你知道" — NEVER flash a red alert dot on the left rail.
+    // D210: Routine `auto-handoff` notices are retired from "需要你知道"; the filter is retained only for historical compatibility.
     const attentionCount = this.projectGroupAttentionNotices(group.id, handoffs).filter(n => n.kind !== 'auto-handoff').length
     const entries = this.groupLog.read(group.id)
     const dismissedIds = collectDismissedAttentionIds(entries)
@@ -9864,8 +9885,8 @@ export class AcpSessionPool {
       }
     }
 
-    // D116 H2 + D204: Tier-2 attention notices strictly cover errors, aborts, 2h background-cap releases,
-    // and D174 auto-handoff audit traces / fallback failures, excluding IDs explicitly dismissed via "知道了".
+    // D116 H2 + D204 + D210: Tier-2 attention notices strictly cover errors, aborts, 2h background-cap releases,
+    // and auto-handoff fallback failures (routine `auto-handoff` was retired by D210; the guard is kept only for historical compatibility).
     const filtered = dismissedIds.size > 0
       ? notices.filter(n => n.kind === 'auto-handoff' || !dismissedIds.has(n.id))
       : notices
@@ -9876,7 +9897,7 @@ export class AcpSessionPool {
   /**
    * Persist human acknowledgment ("知道了" / "全部知道了") for one or more Tier-2 alert notices in a group (D204, 2.4.2):
    * - Writes a hidden event-sourced `attention-dismissed` entry to `groups/<groupId>.jsonl` (zero `registry.json` change, survives restarts).
-   * - Never dismisses informational `auto-handoff` notices (those use "关闭免批" / "设为需审批") and never silences future failures on newer turns.
+   * - Retains the historical `auto-handoff` guard only for backward compatibility (routine `auto-handoff` notices were retired by D210) and never silences future failures on newer turns.
    * - Idempotent: no-op when no active alert notice matches.
    */
   dismissGroupAttention(groupId: string, noticeIds?: readonly string[]): { readonly dismissedIds: readonly string[] } {
