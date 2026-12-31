@@ -237,7 +237,7 @@ const styles = {
     padding: '0 2px',
     background: 'transparent',
     color: 'var(--dsw-alias-link)',
-    font: 'inherit',
+    fontFamily: 'inherit',
     fontSize: ROW_FONT,
     lineHeight: ROW_LINE,
     cursor: 'pointer',

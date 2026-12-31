@@ -229,6 +229,9 @@ describe('D103 SharedDomainPanel de-duplication & MainMonitor persistence', () =
     expect(container.textContent).not.toContain(zh.boardOwnerWritable)
     expect(container.textContent).toContain(zh.sharedDomainTasksEmpty)
 
+    // D211: Boards start collapsed by default; expand to inspect empty & populated board cards.
+    fireEvent.click(container.querySelector('[data-shared-domain-section="boards"] button')!)
+
     // Empty board renders as a single compact row with title tooltip & zero AI badge or expand toggle.
     const emptyRow = container.querySelector('[data-domain-board-empty="chat-b"]')!
     expect(emptyRow).not.toBeNull()

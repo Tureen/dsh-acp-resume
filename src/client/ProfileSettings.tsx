@@ -113,12 +113,12 @@ const styles = {
   help: { fontSize: FONT_SIZE_MICRO, lineHeight: 1.45, color: 'var(--dsw-alias-label-tertiary)', overflowWrap: 'anywhere' },
   code: { fontSize: FONT_SIZE_MICRO, color: 'var(--dsw-alias-label-tertiary)' },
   select: {
-    width: '100%', boxSizing: 'border-box', padding: '5px 8px', borderRadius: 6, fontSize: FONT_SIZE_SMALL, font: 'inherit',
+    width: '100%', boxSizing: 'border-box', padding: '5px 8px', borderRadius: 6, fontSize: FONT_SIZE_SMALL, fontFamily: 'inherit',
     background: 'var(--dsw-specific-input-major)', color: 'var(--dsw-alias-label-primary)',
     border: '1px solid var(--dsw-alias-border-l3)',
   },
   textarea: {
-    width: '100%', boxSizing: 'border-box', padding: '6px 8px', borderRadius: 6, fontSize: FONT_SIZE_SMALL, font: 'inherit',
+    width: '100%', boxSizing: 'border-box', padding: '6px 8px', borderRadius: 6, fontSize: FONT_SIZE_SMALL, fontFamily: 'inherit',
     lineHeight: 1.5, resize: 'vertical',
     background: 'var(--dsw-specific-input-major)', color: 'var(--dsw-alias-label-primary)',
     border: '1px solid var(--dsw-alias-border-l3)',

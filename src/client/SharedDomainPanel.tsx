@@ -59,6 +59,7 @@ import {
   FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
+  IconChevronDownOutlineRegular,
   IconEllipsisOutlineRegular,
   IconSparkleRegular,
   META_DOT_INLINE_STYLE,
@@ -87,12 +88,13 @@ function formatBackendUnavailableDetail(detail: string | undefined, t: PanelTran
 }
 
 // Lesson 14: build official icon nodes lazily inside render, never at module top level.
-let cachedIcons: { readonly sparkle: ReactNode; readonly more: ReactNode } | undefined
-function domainIcons(): { readonly sparkle: ReactNode; readonly more: ReactNode } {
+let cachedIcons: { readonly sparkle: ReactNode; readonly more: ReactNode; readonly chevronDown: ReactNode } | undefined
+function domainIcons(): { readonly sparkle: ReactNode; readonly more: ReactNode; readonly chevronDown: ReactNode } {
   if (cachedIcons === undefined) {
     cachedIcons = {
       sparkle: <IconSparkleRegular size={13} />,
       more: <IconEllipsisOutlineRegular size={13} />,
+      chevronDown: <IconChevronDownOutlineRegular size={13} />,
     }
   }
   return cachedIcons
@@ -421,7 +423,9 @@ const styles = {
     border: 'none',
     background: 'transparent',
     textAlign: 'left',
-    font: 'inherit',
+    fontFamily: 'inherit',
+    fontSize: 'inherit',
+    lineHeight: 'inherit',
     cursor: 'pointer',
     color: 'inherit',
   },
@@ -1174,7 +1178,7 @@ const styles = {
   },
   relayNodeBtn: {
     cursor: 'pointer',
-    font: 'inherit',
+    fontFamily: 'inherit',
   },
   relayNodeName: {
     overflow: 'hidden',
@@ -1213,6 +1217,33 @@ const styles = {
 
 const RELAY_COMPLETED_TTL_MS = 5 * 60 * 1000
 const RELAY_COLLAPSE_THRESHOLD = 5
+
+/** Compact 6px static semantic dot for relay header & node pills (D56 / D211 M3: matches green/amber dot balance without 14px grey spinner ring). */
+function RelayStatusDot({ state }: { readonly state: StateDotState }): ReactNode {
+  const color = state === 'ongoing'
+    ? 'var(--dsw-alias-state-business-primary)'
+    : state === 'done'
+      ? 'var(--dsw-alias-state-success-primary)'
+      : state === 'warning'
+        ? 'var(--dsw-alias-state-warn-primary)'
+        : state === 'error'
+          ? 'var(--dsw-alias-state-error-primary)'
+          : 'var(--dsw-alias-label-quaternary, var(--dsw-alias-label-tertiary))'
+  return (
+    <span
+      aria-hidden="true"
+      data-relay-dot={state}
+      style={{
+        width: 6,
+        height: 6,
+        borderRadius: '50%',
+        background: color,
+        flex: 'none',
+        display: 'inline-block',
+      }}
+    />
+  )
+}
 
 function relayNodeDotState(state: PanelGroupRelayNode['state']): StateDotState {
   switch (state) {
@@ -2241,10 +2272,12 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const [tasksOpen, setTasksOpen] = useState(true)
   const [doneShowAll, setDoneShowAll] = useState(false)
   const [deletedOpen, setDeletedOpen] = useState(false)
-  const [boardsOpen, setBoardsOpen] = useState(true)
+  // D211: Member boards & focus Bot memory are Bot-facing working context — default collapsed
+  // so the right pane stays dedicated to human-facing sections (decisions, relays, alerts, tasks).
+  const [boardsOpen, setBoardsOpen] = useState(false)
   const [groupRulesOpen, setGroupRulesOpen] = useState(false)
   const [groupRulesMenuOpen, setGroupRulesMenuOpen] = useState(false)
-  const [memoryOpen, setMemoryOpen] = useState(true)
+  const [memoryOpen, setMemoryOpen] = useState(false)
   const [expandedBoards, setExpandedBoards] = useState<ReadonlySet<string>>(() => new Set())
   const [pendingClearBoard, setPendingClearBoard] = useState<PanelGroupBoard | undefined>(undefined)
   const [pendingPurgeTask, setPendingPurgeTask] = useState<PanelGroupTask | undefined>(undefined)
@@ -2627,6 +2660,12 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
   const doneTasks = kanbanGroups.done
   const totalTasksCount = snap.tasks.length
   const progressPct = totalTasksCount > 0 ? Math.round((doneTasks.length / totalTasksCount) * 100) : 0
+
+  // D211: Reset secondary Bot-facing sections (boards & focus memory) to collapsed when switching group/focus Bot.
+  useEffect(() => {
+    setBoardsOpen(false)
+    setMemoryOpen(false)
+  }, [domain, focusBot?.chatId])
 
   // Auto-open section & scroll to highlighted handoff/task/board when user clicks a room trace or activity chip.
   useEffect(() => {
@@ -3482,7 +3521,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
             const canJumpNode = node.jumpSeq !== undefined && onJumpToPost !== undefined
             const inner = (
               <>
-                <StateDot state={relayNodeDotState(node.state)} />
+                <RelayStatusDot state={relayNodeDotState(node.state)} />
                 <span style={styles.relayNodeName}>{node.name}</span>
                 {suffix !== undefined ? <span style={styles.relayNodeSuffix}>{suffix}</span> : null}
               </>
@@ -3520,7 +3559,7 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               data-relay-chain-count={visibleRelayChains.length}
             >
               <div style={styles.relayHeader}>
-                <StateDot state={sectionDot} />
+                <RelayStatusDot state={sectionDot} />
                 <span style={styles.relayTitle}>
                   {hasActiveRelay ? t('relaySectionActiveHeading') : t('relaySectionRecentHeading')}
                 </span>
@@ -3926,7 +3965,8 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               {snap.deletedTasks.length > 0 ? (
                 <div style={styles.subFoldWrap} data-shared-domain-deleted-fold="">
                   <DisclosureRow
-                    icon={null}
+                    icon={icons.chevronDown}
+                    previewChevron={false}
                     title={t('sharedDomainTasksDeletedFold', { count: snap.deletedTasks.length })}
                     titleClassName={DISCLOSURE_TITLE_CLASS}
                     open={deletedOpen}
@@ -3961,7 +4001,78 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           ) : null}
         </section>
 
-        {/* Section 2: Per-Bot Boards */}
+        {/* Optional Group Rules (D189): stays compact & folded by default above Member Boards when configured */}
+        {(() => {
+          const trimmedRules = groupRules?.trim() ?? ''
+          if (trimmedRules === '') return null
+          const ruleCount = trimmedRules.split('\n').map(l => l.trim()).filter(l => l !== '').length
+          return (
+            <section style={styles.section} data-shared-domain-group-rules="">
+              <div style={styles.itemCard}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, minWidth: 0 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <DisclosureRow
+                      icon={icons.chevronDown}
+                      previewChevron={false}
+                      title={t('sharedDomainGroupRulesHeading', { count: ruleCount })}
+                      titleClassName={DISCLOSURE_TITLE_CLASS}
+                      open={groupRulesOpen}
+                      expandable
+                      expandOnRowClick
+                      onToggle={() => { setGroupRulesOpen(v => !v) }}
+                    />
+                  </div>
+                  {onOpenGroupSettings !== undefined ? (
+                    <Menu
+                      open={groupRulesMenuOpen}
+                      onClose={() => { setGroupRulesMenuOpen(false) }}
+                      portal
+                      autoFocus
+                      align="end"
+                      items={[{ id: 'edit-rules', label: t('sharedDomainGroupRulesEditAction') }]}
+                      onSelect={(id) => {
+                        setGroupRulesMenuOpen(false)
+                        if (id === 'edit-rules') onOpenGroupSettings()
+                      }}
+                      anchor={(
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="acp-kanban-more-btn"
+                          style={styles.iconBtn}
+                          aria-label={t('sharedDomainMoreActionsAria')}
+                          data-group-rules-menu=""
+                          data-kanban-more-visible=""
+                          onClick={() => { setGroupRulesMenuOpen(v => !v) }}
+                        >
+                          {icons.more}
+                        </Button>
+                      )}
+                    />
+                  ) : null}
+                </div>
+                {groupRulesOpen ? (
+                  <div
+                    className="acp-rail-elevated-scroll"
+                    style={{ maxHeight: 160, overflowY: 'auto', overflowX: 'hidden', paddingTop: 2 }}
+                    data-shared-domain-group-rules-body=""
+                  >
+                    <BoardMarkdownBlock
+                      text={trimmedRules}
+                      cwd={groupDefaultCwd ?? '/'}
+                      chatId=""
+                      onPreviewFile={onPreviewFile}
+                      onOpenWorkspacePath={onOpenWorkspacePath}
+                      t={t}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            </section>
+          )
+        })()}
+
+        {/* Section 2: Per-Bot Boards (D211: folded by default; unmounts children when closed) */}
         <section style={styles.section} data-shared-domain-section="boards">
           <DisclosureRow
             icon={icons.sparkle}
@@ -3974,72 +4085,6 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
           />
           {boardsOpen ? (
             <div style={styles.sectionBody} data-shared-domain-boards-body="">
-              {(() => {
-                const trimmedRules = groupRules?.trim() ?? ''
-                if (trimmedRules === '') return null
-                const ruleCount = trimmedRules.split('\n').map(l => l.trim()).filter(l => l !== '').length
-                return (
-                  <div style={styles.itemCard} data-shared-domain-group-rules="">
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, minWidth: 0 }}>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <DisclosureRow
-                          icon={null}
-                          title={t('sharedDomainGroupRulesHeading', { count: ruleCount })}
-                          titleClassName={DISCLOSURE_TITLE_CLASS}
-                          open={groupRulesOpen}
-                          expandable
-                          expandOnRowClick
-                          onToggle={() => { setGroupRulesOpen(v => !v) }}
-                        />
-                      </div>
-                      {onOpenGroupSettings !== undefined ? (
-                        <Menu
-                          open={groupRulesMenuOpen}
-                          onClose={() => { setGroupRulesMenuOpen(false) }}
-                          portal
-                          autoFocus
-                          align="end"
-                          items={[{ id: 'edit-rules', label: t('sharedDomainGroupRulesEditAction') }]}
-                          onSelect={(id) => {
-                            setGroupRulesMenuOpen(false)
-                            if (id === 'edit-rules') onOpenGroupSettings()
-                          }}
-                          anchor={(
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="acp-kanban-more-btn"
-                              style={styles.iconBtn}
-                              aria-label={t('sharedDomainMoreActionsAria')}
-                              data-group-rules-menu=""
-                              data-kanban-more-visible=""
-                              onClick={() => { setGroupRulesMenuOpen(v => !v) }}
-                            >
-                              {icons.more}
-                            </Button>
-                          )}
-                        />
-                      ) : null}
-                    </div>
-                    {groupRulesOpen ? (
-                      <div
-                        className="acp-rail-elevated-scroll"
-                        style={{ maxHeight: 160, overflowY: 'auto', overflowX: 'hidden', paddingTop: 2 }}
-                        data-shared-domain-group-rules-body=""
-                      >
-                        <BoardMarkdownBlock
-                          text={trimmedRules}
-                          cwd={groupDefaultCwd ?? '/'}
-                          chatId=""
-                          onPreviewFile={onPreviewFile}
-                          onOpenWorkspacePath={onOpenWorkspacePath}
-                          t={t}
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                )
-              })()}
               {orderedBoards.length === 0 ? (
                 <p style={styles.emptyText}>{t('sharedDomainBoardsEmpty')}</p>
               ) : (

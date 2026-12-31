@@ -30,7 +30,7 @@ const styles = {
   body: { display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6 },
   field: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: FONT_SIZE_SMALL, color: 'var(--dsw-alias-label-secondary)' },
   select: {
-    flex: 1, minWidth: 0, maxWidth: 200, padding: '3px 6px', borderRadius: 6, fontSize: FONT_SIZE_SMALL, font: 'inherit',
+    flex: 1, minWidth: 0, maxWidth: 200, padding: '3px 6px', borderRadius: 6, fontSize: FONT_SIZE_SMALL, fontFamily: 'inherit',
     background: 'var(--dsw-specific-selector)', color: 'var(--dsw-alias-label-primary)',
     border: '1px solid var(--dsw-alias-border-l3)',
   },

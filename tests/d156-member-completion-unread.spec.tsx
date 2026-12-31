@@ -247,11 +247,12 @@ describe('D156 · Member-Level Completion Unread State', () => {
   it('① Watching Bot 1 in viewport = 0 unread; off-screen Bot 2 settling in earlier post block lights up Bot 2 green border (zero dot/animation) & green `成员 N ▾`', async () => {
     const memberKey = (groupSeenStorage as Record<string, unknown>)['GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY'] as string | undefined
     expect(typeof memberKey).toBe('string')
-    // Pre-seed member-seen watermark so group is past initial legacy init (chat-1 seen @ 10, chat-2 seen @ 10)
-    localStorage.setItem(memberKey!, JSON.stringify({ 'grp-1': { 'chat-1': 10, 'chat-2': 10, 'chat-3': 10 } }))
+    // Pre-seed member-seen watermark so group is past initial legacy init (chat-1 seen @ 20, chat-2 seen @ 10)
+    localStorage.setItem(memberKey!, JSON.stringify({ 'grp-1': { 'chat-1': 20, 'chat-2': 10, 'chat-3': 10 } }))
 
     const { source, pushEntries } = makeDynamicRoomSource(makeTallEntries(false))
     const onSeenGroupReply = vi.fn()
+    const onGroupUnreadMembersChange = vi.fn()
     const onOpenChat = vi.fn()
 
     const { container } = render(
@@ -266,43 +267,40 @@ describe('D156 · Member-Level Completion Unread State', () => {
         onOpenChat={onOpenChat}
         onOpenGroupSettings={() => {}}
         onSeenGroupReply={onSeenGroupReply}
+        onGroupUnreadMembersChange={onGroupUnreadMembersChange}
         t={t}
       />,
     )
 
-    // Position viewport at bottom around Bot 1's reply (15 posts * 64px = 960..1084; Bot 2 at index 1 = 64..188 is ABOVE viewport!)
     const scroller = setViewport(container, 700, 700)
     fireEvent.scroll(scroller)
 
-    // Bot 1's reply (seq 20) is visible in viewport -> ZERO unread for chat-1!
     await waitFor(() => {
-      expect(container.querySelector('[data-room-member-unread="chat-1"]')).toBeNull()
+      expect(onGroupUnreadMembersChange).toHaveBeenCalledWith('grp-1', 0)
     })
 
-    // Now Bot 2 settles in Post #1 block (index 1, y ~ 100..220 -> ABOVE viewport 1400..2100)!
+    // D211: When Bot 2 settles, top-bar carries ZERO green unread borders (unread lives in bottom-right anchor & left rail)
+    // and unread count advances to 1 without passive viewport auto-clear!
     act(() => {
       pushEntries(makeTallEntries(true))
     })
 
-    // Bot 2 MUST show soft green unread border, ZERO dots, ZERO animation; `成员 3 ▾` MUST show green unread state!
     await waitFor(() => {
-      const unreadPill = container.querySelector<HTMLElement>('[data-room-member-unread="chat-2"]')
-      expect(unreadPill).not.toBeNull()
-      expect(unreadPill!.style.border).toContain('--dsw-alias-state-success-primary')
-      expect(unreadPill!.style.animation || '').toBe('')
-      expect(unreadPill!.querySelector('[data-room-member-running-dot]')).toBeNull()
-      expect(container.querySelector('[data-room-member-unread="chat-1"]')).toBeNull()
-      expect(container.querySelector('[data-room-members-unread="1"]')).not.toBeNull()
+      expect(onGroupUnreadMembersChange).toHaveBeenCalledWith('grp-1', 1)
     })
+    expect(container.querySelector('[data-room-member-unread]')).toBeNull()
+    expect(container.querySelector('[data-room-members-unread]')).toBeNull()
   })
 
-  it('② Clicking unread Bot 2 chip jumps to its card centered + flash highlight (NOT Focus Direct); scrolling into view clears unread; 2nd click opens Focus Direct', async () => {
+  it('② D211: Top-bar chip click opens Focus Direct immediately (no locate hijack); passive scroll does NOT clear unread; expanding reply card clears unread & advances group watermark', async () => {
     const memberKey = (groupSeenStorage as Record<string, unknown>)['GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY'] as string
     localStorage.setItem(memberKey, JSON.stringify({ 'grp-1': { 'chat-1': 20, 'chat-2': 10, 'chat-3': 10 } }))
 
     const { source } = makeDynamicRoomSource(makeTallEntries(true))
     const onOpenChat = vi.fn()
     const onSeenGroupReply = vi.fn()
+    const onGroupUnreadMembersChange = vi.fn()
+    const onMarkMemberReplyViewed = vi.fn()
 
     const { container } = render(
       <GroupRoomView
@@ -316,44 +314,42 @@ describe('D156 · Member-Level Completion Unread State', () => {
         onOpenChat={onOpenChat}
         onOpenGroupSettings={() => {}}
         onSeenGroupReply={onSeenGroupReply}
+        onGroupUnreadMembersChange={onGroupUnreadMembersChange}
+        onMarkMemberReplyViewed={onMarkMemberReplyViewed}
         t={t}
       />,
     )
 
-    // Viewport sits at bottom watching Bot 1 (Bot 2 at top is off-screen)
     const scroller = setViewport(container, 700, 700)
     fireEvent.scroll(scroller)
-
-    const bot2Pill = await waitFor(() => {
-      const el = container.querySelector<HTMLElement>('[data-room-member-unread="chat-2"]')
-      expect(el).not.toBeNull()
-      return el!
+    await waitFor(() => {
+      expect(onGroupUnreadMembersChange).toHaveBeenCalledWith('grp-1', 1)
     })
 
-    // 1st click on unread Bot 2 chip -> jumps to Bot 2's reply card (index 1, align: 'center'), does NOT open Focus Direct!
-    fireEvent.click(bot2Pill)
-    expect(onOpenChat).toHaveBeenCalledTimes(0)
-    expect(scrollToIndexSpy).toHaveBeenCalledWith(1, { align: 'center' })
-    expect(container.querySelector('[data-room-flash-highlight]')).not.toBeNull()
+    // 1st click on Bot 2 top-bar chip opens Focus Direct immediately (D211 retired locate-unread hijack)
+    fireEvent.click(container.querySelector<HTMLElement>('[data-room-member-pill="chat-2"]')!)
+    expect(onOpenChat).toHaveBeenCalledWith('chat-2')
 
-    // Simulate scrolling viewport to top so Bot 2's card (y ~ 100..220) is visible inside 0..700
+    // Scrolling Bot 2's reply into viewport MUST NOT clear unread passively (D211)
     Object.defineProperty(scroller, 'scrollTop', { value: 0, writable: true, configurable: true })
     fireEvent.scroll(scroller)
+    expect(onMarkMemberReplyViewed).not.toHaveBeenCalled()
+    expect(onSeenGroupReply).not.toHaveBeenCalled()
 
-    // Unread border clears automatically & group seen watermark advances to 25!
+    // Explicitly expanding Bot 2's reply card (seq 25) marks chat-2 viewed and clears unread!
+    const bot2Reply = container.querySelector<HTMLElement>('[data-room-reply="25"]')!
+    expect(bot2Reply).not.toBeNull()
+    const expandTrigger = bot2Reply.querySelector<HTMLButtonElement>('[data-room-expand-btn], [data-room-process-toggle]')!
+    fireEvent.click(expandTrigger)
+
     await waitFor(() => {
-      expect(container.querySelector('[data-room-member-unread="chat-2"]')).toBeNull()
-      expect(container.querySelector('[data-room-members-unread]')).toBeNull()
+      expect(onMarkMemberReplyViewed).toHaveBeenCalledWith('grp-1', 'chat-2', 25)
+      expect(onGroupUnreadMembersChange).toHaveBeenCalledWith('grp-1', 0)
+      expect(onSeenGroupReply).toHaveBeenCalledWith('grp-1', 25)
     })
-    expect(onSeenGroupReply).toHaveBeenCalledWith('grp-1', 25)
-
-    // 2nd click on Bot 2 chip (now non-unread) -> opens Focus Direct!
-    const cleanPill = container.querySelector<HTMLElement>('[data-room-member-pill="chat-2"]')!
-    fireEvent.click(cleanPill)
-    expect(onOpenChat).toHaveBeenCalledWith('chat-2')
   })
 
-  it('③ Ordering preserves fixed join order (D204-B); `成员 N ▾` blue running overrides green unread; menu row labels unread as 「新回复」', async () => {
+  it('③ Ordering preserves fixed join order (D204-B); `成员 N ▾` shows blue running and zero top-bar green unread badges (D211)', async () => {
     // Pure ordering check (D204-B): fixed join order regardless of running/unread
     const ordered = (orderRoomHeaderMembers as unknown as (
       items: readonly { id: string; r: boolean; u: boolean }[],
@@ -370,7 +366,6 @@ describe('D156 · Member-Level Completion Unread State', () => {
     )
     expect(ordered.map(m => m.id)).toEqual(['chat-1', 'chat-2', 'chat-3'])
 
-    // Render with chat-3 running AND chat-2 unread off-screen: `成员 3 ▾` MUST be blue running (NOT green), menu row for chat-2 shows 「新回复」!
     const memberKey = (groupSeenStorage as Record<string, unknown>)['GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY'] as string
     localStorage.setItem(memberKey, JSON.stringify({ 'grp-1': { 'chat-1': 20, 'chat-2': 10, 'chat-3': 10 } }))
 
@@ -389,32 +384,25 @@ describe('D156 · Member-Level Completion Unread State', () => {
         t={t}
       />,
     )
-    const scroller = setViewport(container, 700, 700)
-    fireEvent.scroll(scroller)
 
-    await waitFor(() => {
-      expect(container.querySelector('[data-room-member-unread="chat-2"]')).not.toBeNull()
-    })
-    // Blue running overrides green unread on `成员 3 ▾`
+    // `成员 3 ▾` shows blue running only; zero top-bar green unread badge (D211)
     expect(container.querySelector('[data-room-members-running="1"]')).not.toBeNull()
     expect(container.querySelector('[data-room-members-unread]')).toBeNull()
+    expect(container.querySelector('[data-room-member-unread]')).toBeNull()
 
-    // Open `成员 3 ▾` menu -> chat-2 row displays 「新回复」!
     const menuTrigger = container.querySelector<HTMLButtonElement>('[data-group-member-menu-trigger="grp-1"]')!
     fireEvent.click(menuTrigger)
     await waitFor(() => {
-      const unreadRow = document.querySelector('[data-group-member-unread="chat-2"]')
-      expect(unreadRow).not.toBeNull()
-      expect(unreadRow!.textContent).toContain('新回复')
+      expect(document.querySelector('[data-group-member-unread="chat-2"]')).toBeNull()
     })
   })
 
-  it('④ Legacy upgrade one-time init marks existing historical replies seen (ZERO green flood), then new off-screen reply lights up ONLY that Bot', async () => {
-    // Empty localStorage simulating user upgrading from 2.1.8 to 2.1.9 with existing historical replies
+  it('④ Legacy upgrade one-time init marks existing historical replies seen (ZERO unread flood), then new reply increments unread count to 1', async () => {
     expect(localStorage.length).toBe(0)
     const { source, pushEntries } = makeDynamicRoomSource(makeTallEntries(true))
+    const onGroupUnreadMembersChange = vi.fn()
 
-    const { container } = render(
+    render(
       <GroupRoomView
         group={GROUP}
         source={source}
@@ -425,19 +413,17 @@ describe('D156 · Member-Level Completion Unread State', () => {
         onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
         onOpenChat={() => {}}
         onOpenGroupSettings={() => {}}
+        onGroupUnreadMembersChange={onGroupUnreadMembersChange}
         t={t}
       />,
     )
 
-    const scroller = setViewport(container, 700, 700)
-    fireEvent.scroll(scroller)
-
-    // Historical off-screen reply from Bot 2 MUST NOT flood green on first upgrade open!
+    // Historical replies MUST NOT flood unread on first upgrade open!
     await waitFor(() => {
-      expect(container.querySelector('[data-room-member-unread]')).toBeNull()
+      expect(onGroupUnreadMembersChange).toHaveBeenCalledWith('grp-1', 0)
     })
 
-    // Now a NEW reply (seq 30) from Bot 2 settles off-screen above viewport -> ONLY Bot 2 lights up!
+    // Now a NEW reply (seq 30) from Bot 2 settles -> unread count becomes 1!
     act(() => {
       pushEntries([
         ...makeTallEntries(true),
@@ -449,19 +435,22 @@ describe('D156 · Member-Level Completion Unread State', () => {
     })
 
     await waitFor(() => {
-      expect(container.querySelector('[data-room-member-unread="chat-2"]')).not.toBeNull()
-      expect(container.querySelector('[data-room-member-unread="chat-1"]')).toBeNull()
+      expect(onGroupUnreadMembersChange).toHaveBeenCalledWith('grp-1', 1)
     })
   })
 
-  it('⑤ Clicking unread chip auto-clears via RAF DOM/measurements sync after programmatic scrollToIndex without requiring a second scroll event', async () => {
+  it('⑤ D211: Entering Focus Direct for Bot 2 explicitly clears Bot 2 unread and advances watermark', async () => {
     const memberKey = (groupSeenStorage as Record<string, unknown>)['GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY'] as string
     localStorage.setItem(memberKey, JSON.stringify({ 'grp-1': { 'chat-1': 20, 'chat-2': 10, 'chat-3': 10 } }))
 
     const { source } = makeDynamicRoomSource(makeTallEntries(true))
-    const { container } = render(
+    const onGroupUnreadMembersChange = vi.fn()
+    const onMarkMemberReplyViewed = vi.fn()
+
+    render(
       <GroupRoomView
         group={GROUP}
+        focusChatId="chat-2"
         source={source}
         chats={[makeChat('chat-1', 'bot-1'), makeChat('chat-2', 'bot-2'), makeChat('chat-3', 'bot-3')]}
         bots={BOTS}
@@ -470,28 +459,15 @@ describe('D156 · Member-Level Completion Unread State', () => {
         onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
         onOpenChat={() => {}}
         onOpenGroupSettings={() => {}}
+        onGroupUnreadMembersChange={onGroupUnreadMembersChange}
+        onMarkMemberReplyViewed={onMarkMemberReplyViewed}
         t={t}
       />,
     )
 
-    const scroller = setViewport(container, 700, 700)
-    fireEvent.scroll(scroller)
-
     await waitFor(() => {
-      expect(container.querySelector('[data-room-member-unread="chat-2"]')).not.toBeNull()
-    })
-
-    // Simulate real TanStack Virtual behavior: scrollToIndex adjusts scrollTop directly (no extra manual scroll event)
-    scrollToIndexSpy.mockImplementationOnce(() => {
-      scroller.scrollTop = 0
-    })
-
-    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-room-member-pill="chat-2"]')!)
-    expect(scrollToIndexSpy).toHaveBeenCalledWith(1, { align: 'center' })
-
-    // Unread border MUST clear automatically via scheduleVisibleMemberSync()!
-    await waitFor(() => {
-      expect(container.querySelector('[data-room-member-unread="chat-2"]')).toBeNull()
+      expect(onMarkMemberReplyViewed).toHaveBeenCalledWith('grp-1', 'chat-2', 25)
+      expect(onGroupUnreadMembersChange).toHaveBeenCalledWith('grp-1', 0)
     })
   })
 })

@@ -300,6 +300,10 @@ describe('D114 / 1.9.8 Display Fixes & Mutation Guards', () => {
     expect(outerScroll!.style.overflowX).toBe('clip')
     expect(outerScroll!.style.overscrollBehaviorY).toBe('none')
 
+    // D211: Boards and Focus Bot memory start collapsed by default; expand both to assert display invariants.
+    fireEvent.click(container.querySelector('[data-shared-domain-section="boards"] button')!)
+    fireEvent.click(container.querySelector('[data-shared-domain-section="memory"] button')!)
+
     // Every [data-board-markdown] MUST NOT be overflowY:auto or maxHeight:320px!
     // Must use overflowX: 'clip' so CSS spec keeps overflowY: 'visible' (never auto-upgraded to 'auto').
     const boardMds = Array.from(container.querySelectorAll('[data-board-markdown]')) as HTMLElement[]

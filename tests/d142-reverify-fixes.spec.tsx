@@ -281,7 +281,7 @@ rl.on('line', (line) => {
     expect(clean).toContain('set LINGEE_TOKEN for this platform')
   })
 
-  it('Med B: RunningBotAnchor elapsed duration ticks live from startedAt (1m40s -> 1m45s -> 1m55s) and has ZERO box-shadow or backdrop blur', () => {
+  it('Med B: RunningBotAnchor elapsed duration ticks live from startedAt (1m40s -> 1m45s -> 1m55s), uses DSH elevation tokens (no raw rgba shadow), and has ZERO backdrop blur', () => {
     vi.useFakeTimers()
     const baseTime = 1_797_000_200_000
     vi.setSystemTime(baseTime)
@@ -304,15 +304,15 @@ rl.on('line', (line) => {
       />,
     )
 
-    // D112 zero-shadow & zero-blur on trigger pill
+    // D112 / D211 UI audit: semantic DSH elevation token (no hardcoded rgba) & zero backdrop blur on trigger pill
     const trigger = container.querySelector('[data-running-anchor-trigger]') as HTMLButtonElement
-    expect(trigger.style.boxShadow).toBe('')
+    expect(trigger.style.boxShadow).toBe('var(--dsw-elevation-panel)')
     expect(trigger.style.backdropFilter).toBe('')
 
-    // Open popover -> MUST immediately display 1分40秒 (NOT 0秒!)
+    // Open popover -> MUST immediately display 1分40秒 (NOT 0秒!) with semantic elevation token & zero blur
     fireEvent.click(trigger)
     const popover = container.querySelector('[data-running-anchor-popover]') as HTMLElement
-    expect(popover.style.boxShadow).toBe('')
+    expect(popover.style.boxShadow).toBe('var(--dsw-elevation-prominent, var(--dsw-elevation-panel))')
     expect(popover.style.backdropFilter).toBe('')
     expect(container.querySelector('[data-elapsed]')?.textContent).toBe('1分40秒')
 

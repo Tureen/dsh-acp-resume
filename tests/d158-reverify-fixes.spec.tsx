@@ -129,6 +129,7 @@ import { MainMonitor } from '../src/client/MainMonitor.tsx'
 import {
   GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY,
   GROUP_SEEN_SEQ_STORAGE_KEY,
+  readGroupMemberSeenSeqs,
   readGroupSeenSeqs,
 } from '../src/client/group-seen-storage.ts'
 import { openAcpConnection } from '../src/connection.ts'
@@ -389,22 +390,16 @@ describe('D158 · Reverify Mutation-Guarded Fixes', () => {
       })
     })
 
-    // 甲 (seq 20 > 18, off-screen) MUST light up green!
-    // 乙 (seq 15 <= 18, off-screen) MUST inherit legacy watermark 18 and NOT light up green (D160 weakest #1)!
-    // Group watermark MUST STAY 18 (NOT 60)!
+    // D211: Legacy group watermark 18 inherited — 乙 (seq 15 <= 18) marked seen, 甲 (seq 20 > 18) and 丙 (seq 60 > 18) remain unread;
+    // Group watermark MUST STAY 18 (NOT 60), and top-bar renders ZERO green unread indicators!
     await waitFor(() => {
-      expect(container.querySelector('[data-room-member-unread="chat-a"]')).not.toBeNull()
+      expect(readGroupMemberSeenSeqs()['grp-1']?.['chat-b']).toBe(18)
     })
-    expect(container.querySelector('[data-room-member-unread="chat-b"]')).toBeNull()
+    expect(readGroupMemberSeenSeqs()['grp-1']?.['chat-a']).toBeUndefined()
     expect(readGroupSeenSeqs()['grp-1']).toBe(18)
     expect(seenCalls).toHaveLength(0)
-
-    // Also verify `成员 3 ▾` green styling (D158 weakest #3 style check)
-    const menuTrigger = container.querySelector<HTMLElement>('[data-room-members-unread]')
-    expect(menuTrigger).not.toBeNull()
-    expect(Number(menuTrigger!.getAttribute('data-room-members-unread'))).toBeGreaterThanOrEqual(1)
-    expect(menuTrigger!.style.color).toContain('--dsw-alias-state-success-primary')
-    expect(menuTrigger!.style.border).toContain('--dsw-alias-state-success-primary')
+    expect(container.querySelector('[data-room-member-unread]')).toBeNull()
+    expect(container.querySelector('[data-room-members-unread]')).toBeNull()
   })
 
   it('②③ Unread member blocks group-seen advancement + full page refresh keeps left-rail green dot in lockstep with chip', async () => {
@@ -482,11 +477,11 @@ describe('D158 · Reverify Mutation-Guarded Fixes', () => {
       mount1.room1.setSnapshot({ status: 'ready', entries: makeLegacyEntries(), hasOlder: false, loadingOlder: false })
     })
 
-    // Both chip and left-rail green dot are LIT; group-seen-seq STILL 30 (did NOT jump to 60!)
+    // Left-rail green dot is LIT and group-seen-seq STAYS 30 (did NOT jump to 60!); top-bar has ZERO green chip border (D211)
     await waitFor(() => {
-      expect(r1.container.querySelector('[data-room-member-unread="chat-a"]')).not.toBeNull()
       expect(r1.container.querySelector('[data-group-unread-dot="grp-1"]')).not.toBeNull()
     })
+    expect(r1.container.querySelector('[data-room-member-unread="chat-a"]')).toBeNull()
     expect(readGroupSeenSeqs()['grp-1']).toBe(30)
 
     // Switch to grp-2, then simulate FULL PAGE REFRESH (unmount & remount MainMonitor on grp-2!)
@@ -537,12 +532,11 @@ describe('D158 · Reverify Mutation-Guarded Fixes', () => {
     })
   })
 
-  it('④ 40% visibility threshold & exclusive DOM-rect priority: 39% visible stays unread even if measurementsCache says visible; 40% visible clears after dwell', async () => {
+  it('④ D211: Passive viewport scrolling NEVER clears unread even at 100% visible + long dwell; only explicit reply expand clears it', async () => {
     vi.useFakeTimers()
-    localStorage.setItem(GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY, JSON.stringify({ 'grp-1': { 'chat-a': 10, 'chat-c': 60 } }))
+    localStorage.setItem(GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY, JSON.stringify({ 'grp-1': { 'chat-a': 10, 'chat-b': 15, 'chat-c': 60 } }))
 
-    // Virtualizer estimate CLAIMS index 1 (甲 reply:20) is at y=100..200 (100% visible at scrollTop=0)
-    mockMeasurementsByIndex.set(1, { index: 1, start: 100, size: 100 })
+    const onUnreadChange = vi.fn()
     const { source } = makeRoomSource({ status: 'ready', entries: makeLegacyEntries(), hasOlder: false, loadingOlder: false })
 
     const { container } = render(
@@ -556,37 +550,34 @@ describe('D158 · Reverify Mutation-Guarded Fixes', () => {
         onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
         onOpenChat={() => {}}
         onOpenGroupSettings={() => {}}
+        onGroupUnreadMembersChange={onUnreadChange}
         t={t}
       />,
     )
 
-    // Real DOM layout: viewport height 500px; 甲 row height 100px positioned at top=-61px -> ONLY 39px (39%) visible!
     const scroller = setScrollerLayout(container, { scrollTop: 0, clientHeight: 500, rectTop: 0 })
-    mockReplyRowRect(container, 20, -61, 100)
+    mockReplyRowRect(container, 20, 100, 100)
 
     act(() => {
       fireEvent.scroll(scroller)
-      vi.advanceTimersByTime(600)
+      vi.advanceTimersByTime(5_000)
     })
 
-    // 39% < 40%, AND DOM rect MUST override the optimistic virtualizer estimate -> STILL UNREAD!
-    expect(container.querySelector('[data-room-member-unread="chat-a"]')).not.toBeNull()
+    // Still unread (count === 1) despite 100% visibility for 5s!
+    expect(onUnreadChange).toHaveBeenLastCalledWith('grp-1', 1)
+    expect(readGroupMemberSeenSeqs()['grp-1']?.['chat-a']).toBe(10)
 
-    // Move 1px down so top=-60px -> 40px visible = 40% >= 40%!
-    mockReplyRowRect(container, 20, -60, 100)
-    act(() => {
-      fireEvent.scroll(scroller)
-      vi.advanceTimersByTime(350)
-    })
-
-    // Now >= 40% and dwelled >= 300ms -> CLEARED!
-    expect(container.querySelector('[data-room-member-unread="chat-a"]')).toBeNull()
+    // Explicitly expanding 甲's reply card (seq 20) immediately marks it viewed!
+    const replyCard = container.querySelector<HTMLElement>('[data-room-reply="20"]')!
+    fireEvent.click(replyCard.querySelector<HTMLButtonElement>('[data-room-expand-btn], [data-room-process-toggle]')!)
+    expect(readGroupMemberSeenSeqs()['grp-1']?.['chat-a']).toBe(20)
+    expect(onUnreadChange).toHaveBeenLastCalledWith('grp-1', 0)
   })
 
-  it('⑤ RAF recheck after click-jump + 300ms dwell rejects fast scroll flicks (<300ms) and clears after >=300ms', async () => {
-    vi.useFakeTimers()
-    localStorage.setItem(GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY, JSON.stringify({ 'grp-1': { 'chat-a': 10, 'chat-c': 60 } }))
+  it('⑤ D211: Fast scroll & top-bar click behavior — top-bar click opens Focus Direct directly without passive scroll clearing', async () => {
+    localStorage.setItem(GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY, JSON.stringify({ 'grp-1': { 'chat-a': 10, 'chat-b': 15, 'chat-c': 60 } }))
 
+    const onOpenChat = vi.fn()
     const { source } = makeRoomSource({ status: 'ready', entries: makeLegacyEntries(), hasOlder: false, loadingOlder: false })
     const { container } = render(
       <GroupRoomView
@@ -597,66 +588,18 @@ describe('D158 · Reverify Mutation-Guarded Fixes', () => {
         tabVisible
         sourceFor={() => idleDetailSource}
         onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
-        onOpenChat={() => {}}
+        onOpenChat={onOpenChat}
         onOpenGroupSettings={() => {}}
         t={t}
       />,
     )
 
-    const scroller = setScrollerLayout(container, { scrollTop: 800, clientHeight: 500, rectTop: 0 })
-    mockReplyRowRect(container, 20, -400, 100) // off-screen above
-    act(() => {
-      fireEvent.scroll(scroller)
-      vi.advanceTimersByTime(400)
-    })
-    expect(container.querySelector('[data-room-member-unread="chat-a"]')).not.toBeNull()
+    const scroller = setScrollerLayout(container, { scrollTop: 0, clientHeight: 500, rectTop: 0 })
+    fireEvent.scroll(scroller)
+    expect(readGroupMemberSeenSeqs()['grp-1']?.['chat-a']).toBe(10)
 
-    // Part A: Fast scroll flick — card enters viewport (100% visible) at t=0, leaves at t=120ms (<300ms) -> MUST STAY UNREAD!
-    mockReplyRowRect(container, 20, 150, 100)
-    act(() => {
-      fireEvent.scroll(scroller)
-      vi.advanceTimersByTime(120)
-    })
-    expect(container.querySelector('[data-room-member-unread="chat-a"]')).not.toBeNull()
-    mockReplyRowRect(container, 20, 700, 100) // flicked past bottom
-    act(() => {
-      fireEvent.scroll(scroller)
-      vi.advanceTimersByTime(500)
-    })
-    expect(container.querySelector('[data-room-member-unread="chat-a"]')).not.toBeNull()
-
-    // Part B: Click unread chip when DOM row ONLY enters viewport on the RAF frame (NOT synchronously during scrollToIndex!)
-    const rafQueue: FrameRequestCallback[] = []
-    const origRaf = window.requestAnimationFrame
-    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-      rafQueue.push(cb)
-      return rafQueue.length
-    }) as typeof window.requestAnimationFrame
-
-    try {
-      scrollToIndexSpy.mockImplementationOnce(() => {
-        // Synchronously card is STILL off-screen (virtualizer hasn't committed yet!)
-        mockReplyRowRect(container, 20, -400, 100)
-      })
-      fireEvent.click(container.querySelector<HTMLButtonElement>('[data-room-member-pill="chat-a"]')!)
-      expect(scrollToIndexSpy).toHaveBeenCalledWith(2, { align: 'center' })
-      // Before RAF runs, card is still off-screen -> still unread
-      expect(container.querySelector('[data-room-member-unread="chat-a"]')).not.toBeNull()
-
-      // Now virtualizer commits on the RAF frame and moves row into center of viewport!
-      mockReplyRowRect(container, 20, 200, 100)
-      expect(rafQueue.length).toBeGreaterThan(0)
-      act(() => {
-        while (rafQueue.length > 0) rafQueue.shift()!(performance.now())
-      })
-      // After RAF schedules dwell, advancing >=300ms MUST clear unread!
-      act(() => {
-        vi.advanceTimersByTime(350)
-      })
-      expect(container.querySelector('[data-room-member-unread="chat-a"]')).toBeNull()
-    } finally {
-      window.requestAnimationFrame = origRaf
-    }
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-room-member-pill="chat-a"]')!)
+    expect(onOpenChat).toHaveBeenCalledWith('chat-a')
   })
 
   it('⑦ Running member never unread & Focus Direct marks focused member reply seen', async () => {

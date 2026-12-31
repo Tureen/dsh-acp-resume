@@ -37,7 +37,7 @@ import {
 } from './draft-storage.ts'
 import { GroupMemberMenu, type GroupMemberMenuItem } from './group-member-menu.tsx'
 import { GroupRoomView } from './GroupRoomView.tsx'
-import { RunningBotAnchor, type RunningBotAnchorItem } from './RunningBotAnchor.tsx'
+import { RunningBotAnchor, type CompletedBotAnchorItem, type RunningBotAnchorItem } from './RunningBotAnchor.tsx'
 import {
   LEFT_PANE_MIN,
   LEFT_PANE_MAX,
@@ -55,14 +55,26 @@ import {
   writeStoredPaneWidth,
 } from './workbench-panes.tsx'
 import {
+  DIRECT_BOT_SEEN_TURN_STORAGE_KEY,
+  GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY,
   GROUP_SEEN_SEQ_STORAGE_KEY,
   GROUP_UNREAD_MEMBERS_STORAGE_KEY,
+  parseDirectBotSeenTurns,
+  parseGroupMemberSeenSeqs,
   parseGroupSeenSeqs,
   parseGroupUnreadMemberCounts,
+  readDirectBotSeenTurns,
+  readGroupMemberSeenSeqs,
   readGroupSeenSeqs,
   readGroupUnreadMemberCounts,
+  subscribeDirectBotSeenTurns,
+  subscribeGroupMemberSeenSeqs,
+  writeDirectBotSeenTurns,
+  writeGroupMemberSeenSeqs,
+  writeGroupMemberSeenSeqsBatch,
   writeGroupSeenSeq,
   writeGroupUnreadMemberCount,
+  type GroupMemberSeenSeqs,
 } from './group-seen-storage.ts'
 import {
   WorkbenchFilePreviewModal,
@@ -575,7 +587,7 @@ const styles = {
     outline: 'none',
     background: 'transparent',
     color: 'var(--dsw-alias-label-primary)',
-    font: 'inherit',
+    fontFamily: 'inherit',
     fontSize: FONT_SIZE_SMALL,
     lineHeight: '20px',
     padding: 0,
@@ -718,7 +730,9 @@ const styles = {
     borderColor: 'transparent',
     background: 'transparent',
     color: 'inherit',
-    font: 'inherit',
+    fontFamily: 'inherit',
+    fontSize: 'inherit',
+    lineHeight: 'inherit',
     textAlign: 'left',
     cursor: 'pointer',
     boxSizing: 'border-box',
@@ -816,7 +830,7 @@ const styles = {
     border: 'none',
     background: 'transparent',
     color: 'var(--dsw-alias-label-secondary)',
-    font: 'inherit',
+    fontFamily: 'inherit',
     fontSize: FONT_SIZE_SMALL,
     lineHeight: '18px',
     textAlign: 'left',
@@ -852,7 +866,7 @@ const styles = {
     padding: '0 4px',
     background: 'transparent',
     color: 'var(--dsw-alias-link, var(--dsw-alias-label-tertiary))',
-    font: 'inherit',
+    fontFamily: 'inherit',
     fontSize: FONT_SIZE_SMALL,
     lineHeight: '18px',
     cursor: 'pointer',
@@ -883,7 +897,9 @@ const styles = {
     background: 'transparent',
     cursor: 'pointer',
     color: 'inherit',
-    font: 'inherit',
+    fontFamily: 'inherit',
+    fontSize: 'inherit',
+    lineHeight: 'inherit',
   },
   rowSelected: {
     background: 'var(--dsw-alias-interactive-bg-selected, var(--dsw-alias-card-fill))',
@@ -2090,6 +2106,20 @@ function MainMonitorView({
   const [groupRailOverrides, setGroupRailOverrides] = useState<ReadonlyMap<string, boolean>>(() => readSavedGroupRailOpen())
   const [seenSeqByGroup, setSeenSeqByGroup] = useState<Readonly<Record<string, number>>>(() => readGroupSeenSeqs())
   const [unreadMembersByGroup, setUnreadMembersByGroup] = useState<Readonly<Record<string, number>>>(() => readGroupUnreadMemberCounts())
+  const [memberSeenStore, setMemberSeenStore] = useState<GroupMemberSeenSeqs>(() => readGroupMemberSeenSeqs())
+  const [directSeenStore, setDirectSeenStore] = useState<Readonly<Record<string, number>>>(() => readDirectBotSeenTurns())
+  useEffect(() => subscribeGroupMemberSeenSeqs(setMemberSeenStore), [])
+  useEffect(() => subscribeDirectBotSeenTurns(setDirectSeenStore), [])
+  const [docVisible, setDocVisible] = useState<boolean>(() => (
+    typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
+  ))
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const syncVis = (): void => { setDocVisible(document.visibilityState !== 'hidden') }
+    syncVis()
+    document.addEventListener('visibilitychange', syncVis)
+    return () => { document.removeEventListener('visibilitychange', syncVis) }
+  }, [])
   useEffect(() => {
     if (typeof window === 'undefined') return
     const onStorage = (e: StorageEvent): void => {
@@ -2097,6 +2127,10 @@ function MainMonitorView({
         setSeenSeqByGroup(parseGroupSeenSeqs(e.newValue))
       } else if (e.key === GROUP_UNREAD_MEMBERS_STORAGE_KEY) {
         setUnreadMembersByGroup(parseGroupUnreadMemberCounts(e.newValue))
+      } else if (e.key === GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY) {
+        setMemberSeenStore(parseGroupMemberSeenSeqs(e.newValue))
+      } else if (e.key === DIRECT_BOT_SEEN_TURN_STORAGE_KEY) {
+        setDirectSeenStore(parseDirectBotSeenTurns(e.newValue))
       }
     }
     window.addEventListener('storage', onStorage)
@@ -2204,7 +2238,6 @@ function MainMonitorView({
     })
   }, [])
   const [locateChatRequest, setLocateChatRequest] = useState<{ readonly groupId: string; readonly chatId: string; readonly nonce: number } | undefined>(undefined)
-  const locateNonceRef = useRef(0)
   const [decisionFocusNonce, setDecisionFocusNonce] = useState(0)
   const handleSelectGroup = useCallback((groupId: string) => {
     setSelection({ kind: 'group', groupId })
@@ -2610,11 +2643,11 @@ function MainMonitorView({
     return out
   }, [botsById, d100Enabled, groups, workbenchOrdered])
 
+  // D211: Clicking a running Bot in the bottom-right anchor enters its direct chat (Focus Direct in group)
+  // directly, matching completed items so users can immediately inspect live progress or steer/stop in place.
   const handleSelectRunningAnchor = useCallback((item: RunningBotAnchorItem) => {
     if (item.groupId !== undefined && groupRoomSourceFor !== undefined && workbench?.postGroupMessage !== undefined) {
-      locateNonceRef.current += 1
-      setSelection({ kind: 'group', groupId: item.groupId })
-      setLocateChatRequest({ groupId: item.groupId, chatId: item.chatId, nonce: locateNonceRef.current })
+      setSelection({ kind: 'group', groupId: item.groupId, focusChatId: item.chatId })
       return
     }
     if (item.botId !== undefined) {
@@ -2624,12 +2657,234 @@ function MainMonitorView({
     }
   }, [groupRoomSourceFor, workbench?.postGroupMessage])
 
-  const runningAnchorNode = d100Enabled && runningAnchorItems.length > 0 ? (
+  // D211: One-time legacy watermark init for groups (with host per-member projection or 0 replies)
+  // and ungrouped direct Bots so upgrading never floods historical replies into the bottom-right anchor.
+  useEffect(() => {
+    if (!d100Enabled || !dataReady) return
+    const groupUpdates: Record<string, Record<string, number>> = {}
+    for (const g of groups) {
+      if (memberSeenStore[g.id] !== undefined) continue
+      const hasPerMemberProj = g.members.some(m => m.latestCompletedReplySeq !== undefined)
+      if (!hasPerMemberProj && (g.latestReplySeq ?? 0) > 0) continue
+      const groupSeen = seenSeqByGroup[g.id] ?? 0
+      const init: Record<string, number> = {}
+      if (groupSeen > 0) {
+        for (const m of g.members) {
+          if (m.latestCompletedReplySeq !== undefined && m.latestCompletedReplySeq <= groupSeen) {
+            init[m.chatId] = groupSeen
+          }
+        }
+      } else {
+        for (const m of g.members) {
+          if (m.latestCompletedReplySeq !== undefined && m.latestCompletedReplySeq > 0) {
+            init[m.chatId] = m.latestCompletedReplySeq
+          }
+        }
+      }
+      groupUpdates[g.id] = init
+    }
+    if (Object.keys(groupUpdates).length > 0) {
+      setMemberSeenStore(writeGroupMemberSeenSeqsBatch(groupUpdates))
+    }
+
+    const directUpdates: Record<string, number> = {}
+    for (const chat of workbenchOrdered) {
+      if (groupMemberChatIds.has(chat.chatId)) continue
+      if (chat.botId === undefined && chat.direct !== true) continue
+      if (directSeenStore[chat.chatId] !== undefined) continue
+      directUpdates[chat.chatId] = chat.turnCount ?? 0
+    }
+    if (Object.keys(directUpdates).length > 0) {
+      setDirectSeenStore(writeDirectBotSeenTurns(directUpdates))
+    }
+  }, [d100Enabled, dataReady, directSeenStore, groupMemberChatIds, groups, memberSeenStore, seenSeqByGroup, workbenchOrdered])
+
+  const syncGroupUnreadAfterMemberSeen = useCallback((nextStore: GroupMemberSeenSeqs, affectedGroupIds: readonly string[]) => {
+    for (const gid of affectedGroupIds) {
+      const grp = groups.find(g => g.id === gid)
+      if (grp === undefined) continue
+      const hasPerMemberProj = grp.members.some(m => m.latestCompletedReplySeq !== undefined)
+      if (!hasPerMemberProj) continue
+      const gMap = nextStore[gid] ?? {}
+      let remaining = 0
+      for (const m of grp.members) {
+        const seq = m.latestCompletedReplySeq ?? 0
+        if (seq <= 0) continue
+        if (chatsById.get(m.chatId)?.inFlight !== undefined) continue
+        if (seq > (gMap[m.chatId] ?? 0)) remaining += 1
+      }
+      handleGroupUnreadMembersChange(gid, remaining)
+      if (remaining === 0 && (grp.latestReplySeq ?? 0) > 0) {
+        handleSeenGroupReply(gid, grp.latestReplySeq!)
+      }
+    }
+  }, [chatsById, groups, handleGroupUnreadMembersChange, handleSeenGroupReply])
+
+  const handleMarkMemberReplyViewed = useCallback((groupId: string, chatId: string, seq: number) => {
+    if (!Number.isSafeInteger(seq) || seq <= 0) return
+    const nextStore = writeGroupMemberSeenSeqs(groupId, { [chatId]: seq })
+    setMemberSeenStore(nextStore)
+    syncGroupUnreadAfterMemberSeen(nextStore, [groupId])
+  }, [syncGroupUnreadAfterMemberSeen])
+
+  const handleMarkDirectBotViewed = useCallback((chatId: string, turnCount: number) => {
+    if (!Number.isSafeInteger(turnCount) || turnCount <= 0) return
+    setDirectSeenStore(writeDirectBotSeenTurns({ [chatId]: turnCount }))
+  }, [])
+
+  // D211: Actively viewing a Bot's Focus Direct or standalone direct chat counts as explicitly viewed.
+  useEffect(() => {
+    if (!d100Enabled || !panelActive || !docVisible) return
+    if (activeSelection?.kind === 'group' && activeSelection.focusChatId !== undefined && selectedGroup !== undefined) {
+      const focused = selectedGroup.members.find(m => m.chatId === activeSelection.focusChatId)
+      const seq = focused?.latestCompletedReplySeq ?? 0
+      if (focused !== undefined && seq > (memberSeenStore[selectedGroup.id]?.[focused.chatId] ?? 0)) {
+        handleMarkMemberReplyViewed(selectedGroup.id, focused.chatId, seq)
+      }
+      return
+    }
+    if ((activeSelection?.kind === 'bot' || activeSelection?.kind === 'chat') && selected !== undefined) {
+      if (!groupMemberChatIds.has(selected.chatId)) {
+        const turns = selected.turnCount ?? 0
+        if (turns > 0 && turns > (directSeenStore[selected.chatId] ?? 0)) {
+          handleMarkDirectBotViewed(selected.chatId, turns)
+        }
+      }
+    }
+  }, [activeSelection, d100Enabled, directSeenStore, docVisible, groupMemberChatIds, handleMarkDirectBotViewed, handleMarkMemberReplyViewed, memberSeenStore, panelActive, selected, selectedGroup])
+
+  // D211: Global unread-completed Bots awaiting explicit review (group members + ungrouped direct Bots).
+  const completedAnchorItems = useMemo<readonly CompletedBotAnchorItem[]>(() => {
+    if (!d100Enabled) return []
+    const optimisticSet = new Set(optimisticRunningIds)
+    const out: CompletedBotAnchorItem[] = []
+    for (const g of groups) {
+      const gMap = memberSeenStore[g.id]
+      const groupSeenFallback = seenSeqByGroup[g.id] ?? 0
+      for (const m of g.members) {
+        const seq = m.latestCompletedReplySeq ?? 0
+        if (seq <= 0) continue
+        const chat = chatsById.get(m.chatId)
+        if (chat?.inFlight !== undefined || optimisticSet.has(m.chatId)) continue
+        const seenSeq = gMap !== undefined
+          ? (gMap[m.chatId] ?? 0)
+          : (groupSeenFallback > 0 ? groupSeenFallback : seq)
+        if (seq <= seenSeq) continue
+        if (
+          panelActive && docVisible
+          && activeSelection?.kind === 'group'
+          && activeSelection.groupId === g.id
+          && activeSelection.focusChatId === m.chatId
+        ) continue
+        const bot = chat?.botId !== undefined ? botsById.get(chat.botId) : undefined
+        const name = m.displayName ?? bot?.name ?? chat?.label ?? shortChatId(m.chatId)
+        out.push({
+          chatId: m.chatId,
+          ...(chat?.botId !== undefined ? { botId: chat.botId } : {}),
+          name,
+          ...(bot?.avatar !== undefined ? { avatar: bot.avatar } : {}),
+          groupId: g.id,
+          groupName: g.name,
+          completedSeq: seq,
+          completedAt: m.latestCompletedReplyAt ?? chat?.lastActive ?? g.updatedAt,
+        })
+      }
+    }
+    for (const chat of workbenchOrdered) {
+      if (groupMemberChatIds.has(chat.chatId)) continue
+      if (chat.botId === undefined && chat.direct !== true) continue
+      if (chat.inFlight !== undefined || optimisticSet.has(chat.chatId)) continue
+      if (chat.attention === 'error') continue
+      const turns = chat.turnCount ?? 0
+      if (turns <= 0) continue
+      const seenTurns = directSeenStore[chat.chatId] ?? turns
+      if (turns <= seenTurns) continue
+      if (
+        panelActive && docVisible
+        && (activeSelection?.kind === 'bot' || activeSelection?.kind === 'chat')
+        && activeSelection.chatId === chat.chatId
+      ) continue
+      const bot = chat.botId !== undefined ? botsById.get(chat.botId) : undefined
+      const name = bot?.name ?? chat.label ?? shortChatId(chat.chatId)
+      out.push({
+        chatId: chat.chatId,
+        ...(chat.botId !== undefined ? { botId: chat.botId } : {}),
+        name,
+        ...(bot?.avatar !== undefined ? { avatar: bot.avatar } : {}),
+        completedTurnCount: turns,
+        completedAt: chat.lastActive,
+      })
+    }
+    return out
+  }, [activeSelection, botsById, chatsById, d100Enabled, directSeenStore, docVisible, groupMemberChatIds, groups, memberSeenStore, optimisticRunningIds, panelActive, seenSeqByGroup, workbenchOrdered])
+
+  const unreadCompletedCountByGroup = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of completedAnchorItems) {
+      if (item.groupId !== undefined) {
+        counts.set(item.groupId, (counts.get(item.groupId) ?? 0) + 1)
+      }
+    }
+    return counts
+  }, [completedAnchorItems])
+
+  // D211: Clicking a completed Bot in the bottom-right anchor enters its direct chat (Focus Direct in group) and marks it viewed.
+  const handleSelectCompletedAnchor = useCallback((item: CompletedBotAnchorItem) => {
+    if (item.groupId !== undefined && item.completedSeq !== undefined) {
+      handleMarkMemberReplyViewed(item.groupId, item.chatId, item.completedSeq)
+      setSelection({ kind: 'group', groupId: item.groupId, focusChatId: item.chatId })
+      return
+    }
+    if (item.completedTurnCount !== undefined) {
+      handleMarkDirectBotViewed(item.chatId, item.completedTurnCount)
+    }
+    if (item.botId !== undefined) {
+      setSelection({ kind: 'bot', botId: item.botId, chatId: item.chatId })
+    } else {
+      setSelection({ kind: 'chat', chatId: item.chatId })
+    }
+  }, [handleMarkDirectBotViewed, handleMarkMemberReplyViewed, setSelection])
+
+  const handleDismissCompletedAnchor = useCallback((item: CompletedBotAnchorItem) => {
+    if (item.groupId !== undefined && item.completedSeq !== undefined) {
+      handleMarkMemberReplyViewed(item.groupId, item.chatId, item.completedSeq)
+    } else if (item.completedTurnCount !== undefined) {
+      handleMarkDirectBotViewed(item.chatId, item.completedTurnCount)
+    }
+  }, [handleMarkDirectBotViewed, handleMarkMemberReplyViewed])
+
+  const handleDismissAllCompletedAnchor = useCallback(() => {
+    const groupBatch: Record<string, Record<string, number>> = {}
+    const directBatch: Record<string, number> = {}
+    for (const item of completedAnchorItems) {
+      if (item.groupId !== undefined && item.completedSeq !== undefined) {
+        const g = groupBatch[item.groupId] ?? (groupBatch[item.groupId] = {})
+        g[item.chatId] = Math.max(g[item.chatId] ?? 0, item.completedSeq)
+      } else if (item.completedTurnCount !== undefined) {
+        directBatch[item.chatId] = Math.max(directBatch[item.chatId] ?? 0, item.completedTurnCount)
+      }
+    }
+    const groupIds = Object.keys(groupBatch)
+    if (groupIds.length > 0) {
+      const nextStore = writeGroupMemberSeenSeqsBatch(groupBatch)
+      setMemberSeenStore(nextStore)
+      syncGroupUnreadAfterMemberSeen(nextStore, groupIds)
+    }
+    if (Object.keys(directBatch).length > 0) {
+      setDirectSeenStore(writeDirectBotSeenTurns(directBatch))
+    }
+  }, [completedAnchorItems, syncGroupUnreadAfterMemberSeen])
+
+  const runningAnchorNode = d100Enabled && (runningAnchorItems.length > 0 || completedAnchorItems.length > 0) ? (
     <RunningBotAnchor
       items={runningAnchorItems}
+      completedItems={completedAnchorItems}
       currentGroupId={selectedGroup?.id}
       tabVisible={panelActive}
       onSelect={handleSelectRunningAnchor}
+      onSelectCompleted={handleSelectCompletedAnchor}
+      onDismissCompleted={handleDismissCompletedAnchor}
+      onDismissAllCompleted={handleDismissAllCompletedAnchor}
       t={t}
     />
   ) : undefined
@@ -3442,32 +3697,35 @@ function MainMonitorView({
                       <SectionHeading title={t('workbenchSectionGroups')} aside={resolvedGroupTrees.length} />
                     </div>
                     <ul style={styles.list}>
-                      {resolvedGroupTrees.map(item => (
-                        <GroupTreeRow
-                          key={item.group.id}
-                          group={item.group}
-                          members={item.members}
-                          totalMemberCount={item.totalMemberCount}
-                          runningCount={item.runningCount}
-                          dotState={item.dotState}
-                          unreadReply={
-                            ((item.group.latestReplySeq ?? 0) > (seenSeqByGroup[item.group.id] ?? 0))
-                            || ((unreadMembersByGroup[item.group.id] ?? 0) > 0)
-                          }
-                          expanded={item.expanded}
-                          selected={selectedGroup?.id === item.group.id}
-                          selectedMemberChatId={
-                            activeSelection?.kind === 'group' && activeSelection.groupId === item.group.id
-                              ? activeSelection.focusChatId
-                              : (selectedFromGroupId === item.group.id ? selected?.chatId : undefined)
-                          }
-                          duplicateBotNames={duplicateBotNames}
-                          onToggle={toggleGroupTree}
-                          onSelectGroup={handleSelectGroup}
-                          onClickAvatar={handleClickGroupAvatar}
-                          t={t}
-                        />
-                      ))}
+                      {resolvedGroupTrees.map(item => {
+                        const hasPerMemberProj = item.group.members.some(m => m.latestCompletedReplySeq !== undefined)
+                        const unreadReply = hasPerMemberProj
+                          ? ((unreadCompletedCountByGroup.get(item.group.id) ?? 0) > 0 || (unreadMembersByGroup[item.group.id] ?? 0) > 0)
+                          : (((item.group.latestReplySeq ?? 0) > (seenSeqByGroup[item.group.id] ?? 0)) || ((unreadMembersByGroup[item.group.id] ?? 0) > 0))
+                        return (
+                          <GroupTreeRow
+                            key={item.group.id}
+                            group={item.group}
+                            members={item.members}
+                            totalMemberCount={item.totalMemberCount}
+                            runningCount={item.runningCount}
+                            dotState={item.dotState}
+                            unreadReply={unreadReply}
+                            expanded={item.expanded}
+                            selected={selectedGroup?.id === item.group.id}
+                            selectedMemberChatId={
+                              activeSelection?.kind === 'group' && activeSelection.groupId === item.group.id
+                                ? activeSelection.focusChatId
+                                : (selectedFromGroupId === item.group.id ? selected?.chatId : undefined)
+                            }
+                            duplicateBotNames={duplicateBotNames}
+                            onToggle={toggleGroupTree}
+                            onSelectGroup={handleSelectGroup}
+                            onClickAvatar={handleClickGroupAvatar}
+                            t={t}
+                          />
+                        )
+                      })}
                     </ul>
                   </section>
                 ) : null}
@@ -3681,6 +3939,7 @@ function MainMonitorView({
             }}
             onSeenGroupReply={handleSeenGroupReply}
             onGroupUnreadMembersChange={handleGroupUnreadMembersChange}
+            onMarkMemberReplyViewed={handleMarkMemberReplyViewed}
             floatingRunningAnchor={runningAnchorNode}
             rightPaneWidth={paneLayout.rightWidth}
             rightPaneCompact={paneViewport.width > 0 || paneLayout.rightWidth !== undefined ? paneLayout.rightCompact : undefined}

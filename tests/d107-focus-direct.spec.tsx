@@ -365,6 +365,8 @@ describe('D107 S1 Focus Direct View + S3 BotAvatar + S2 Tiered Board UI + Markdo
     expect(focusView.container.querySelector('[data-focus-model-trigger]')?.textContent).toContain('claude-sonnet-4.5')
     expect(focusView.container.querySelector('[data-shared-domain-panel]')).not.toBeNull()
     expect(focusView.container.querySelector('[data-shared-domain-section="memory"]')).not.toBeNull()
+    // D211: Focus Bot memory starts collapsed by default; expand to inspect read-only memory text.
+    fireEvent.click(focusView.container.querySelector('[data-shared-domain-section="memory"] button')!)
     await waitFor(() => {
       expect(focusView.container.querySelector('[data-focus-bot-memory-text]')?.textContent).toContain('先跑单测再提交')
     })
@@ -445,6 +447,8 @@ describe('D107 S1 Focus Direct View + S3 BotAvatar + S2 Tiered Board UI + Markdo
       />,
     )
     expect(container.querySelector('[data-shared-domain-section="boards"]')?.textContent).toContain('1/2')
+    // D211: Boards start collapsed by default; expand to inspect 3-tier board sections.
+    fireEvent.click(container.querySelector('[data-shared-domain-section="boards"] button')!)
     expect(container.querySelector('[data-board-tier-current="chat-a"]')?.textContent).toContain('Current API verified.')
     expect(container.querySelector('[data-board-tier-done="chat-a"]')?.textContent).toContain('Finished schema review.')
     expect(container.querySelector('[data-board-tier-pitfall="chat-a"]')?.textContent).toContain('Avoid parallel agy runs.')

@@ -215,6 +215,8 @@ describe('D123 M1–M4 Focus Direct Polish', () => {
       />,
     )
 
+    // D211: Boards start collapsed by default; expand to verify non-highlighted board card has no border.
+    fireEvent.click(container.querySelector('[data-shared-domain-section="boards"] button')!)
     const boardCard = container.querySelector('[data-domain-board="chat-a"]') as HTMLElement
     expect(boardCard).not.toBeNull()
     expect(boardCard.getAttribute('data-board-highlighted')).toBeNull()

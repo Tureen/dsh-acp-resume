@@ -7,6 +7,10 @@
  * 2. `no-raw-font-size`: forbids bare numeric `fontSize: <number>` in `src/client/**\/*.tsx` so typography
  *    stays on the shared DSH token ladder (`FONT_SIZE_*` / `SECONDARY_*` in `panel-chrome.tsx`).
  *    Explicit opt-out: `// lint-allow: raw-font-size`.
+ * 3. `no-font-shorthand-inherit`: forbids CSS `font: 'inherit'` shorthand in `src/client/**\/*.tsx`
+ *    (D211 M3: CSS `font` shorthand silently clobbers `fontSize`, `fontWeight`, and `lineHeight` when
+ *    ordered after them or spread in `{ ...baseStyle, ...btnStyle }`; use `fontFamily: 'inherit'` instead).
+ *    Explicit opt-out: `// lint-allow: font-shorthand`.
  *
  * Run via `pnpm check:client-style` (also executed in CI and `prepack`).
  */
@@ -16,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 
 const ALLOW_DOT = 'lint-allow: plain-text-dot'
 const ALLOW_FONT = 'lint-allow: raw-font-size'
+const ALLOW_FONT_SHORTHAND = 'lint-allow: font-shorthand'
 
 // Matches `' · '`, `" · "`, template literals containing ` · `, or JSX text ` · ` between nodes.
 const MIDDLE_DOT_PATTERNS = [
@@ -25,6 +30,7 @@ const MIDDLE_DOT_PATTERNS = [
 ]
 
 const RAW_FONT_SIZE_PATTERN = /\bfontSize\s*:\s*\d+(?:\.\d+)?\b/
+const FONT_SHORTHAND_INHERIT_PATTERN = /\bfont\s*:\s*['"`]inherit['"`]/
 
 /**
  * Strip JS/TS comments while preserving line numbers so doc comments never trigger false positives.
@@ -112,6 +118,16 @@ export function lintClientSource(source, filePath) {
         rule: 'no-raw-font-size',
         snippet: rawLine.trim(),
         message: 'Use shared FONT_SIZE_* / SECONDARY_* tokens from src/client/panel-chrome.tsx instead of bare numeric fontSize.',
+      })
+    }
+
+    if (isTsx && !rawLine.includes(ALLOW_FONT_SHORTHAND) && FONT_SHORTHAND_INHERIT_PATTERN.test(codeLine)) {
+      violations.push({
+        file: normalized,
+        line: lineNo,
+        rule: 'no-font-shorthand-inherit',
+        snippet: rawLine.trim(),
+        message: 'Use fontFamily: "inherit" (plus explicit fontSize/lineHeight if needed) instead of CSS `font: "inherit"` shorthand, which silently resets fontSize/fontWeight/lineHeight.',
       })
     }
   }

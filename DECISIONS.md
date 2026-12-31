@@ -2694,3 +2694,23 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   - **M2（冷启重连窗口接力链不隐藏/不闪屏）**：`pool.ts` `OpenWindow` 纯加法记录重连期间的 `groupId`/`startedAt`/`inReplyToSeq`，`getGroupDomain` 构造 `inFlightByChat` 时在 `this.live` 未就绪或未置 `busy` 期间同步纳入 `this.starting` 窗口，消除休眠成员 `session/load`/`thread/resume` 冷启期间接力链消失或闪烁回 `completed`。
   - **L1（过时注释清理）**：更新 `pool.ts` 3 处关于 `auto-handoff` 留在「需要你知道」的旧注释，注明常规免批已于 D210 退役、过滤器仅作历史兼容保留。
 
+### D211 · 右下角锚点承接全局「已完成（待查看）」（点击直进直聊）+ 右栏黑板与直聊记忆默认折叠（2026-12-31，2.7.0，修订 D137 / D156 / D158 / D107）
+- **依据**：用户实测反馈两点体验痛点：① 原 D156 将未读完成挂在顶栏 Bot 绿框上实用性低，且「滚进视口 300ms 自动消未读」导致未真正点开就提前消失，希望改由右下角悬浮锚点长期维护已完成态，只有主动点开该 Bot（在群内展开其回复或进入其直聊）才算已查看，点击右下角完成项直接进入该 Bot 直聊最方便；② 右侧共享域空间有限应以给人看的内容为主，默认全展开「成员黑板」日常很少看、占满下半屏。用户拍板两项合并按推荐方案落地 2.7.0。
+- **决策**：
+  1. **宿主纯内存已完成投影（零注册表持久化）**（`src/bot-group-store.ts`、`src/pool.ts`、`src/client/face.ts`、`src/client/workbench-source.ts`）：`projectGroup` 仅在成员最新群回复 `stopReason === 'completed'` 时投影 `latestCompletedReplySeq` / `latestCompletedReplyAt`（报错/中止不投影，继续归 Tier-2 红告警），绝不写入 `registry.json`；`WorkbenchStateSource` `groupEqual` 同步比较该两字段以支持跨群实时感知。
+  2. **退役顶栏绿框与被动视口消未读，改严守主动查看清除**（`src/client/GroupRoomView.tsx`、`src/client/MainMonitor.tsx`、`src/client/group-seen-storage.ts`）：移除顶栏成员芯片与 `成员 N ▾` 未读绿框及 `locateUnreadMemberReply` 点击劫持（顶栏点击回归直接进专注直聊）；移除 40% 视口交集与 300ms 停留自动清未读。仅以下主动操作推进已读水位（按群成员 `GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY` 与独立直聊 `DIRECT_BOT_SEEN_TURN_STORAGE_KEY` 本地落盘，首次升级继承旧水位零泛红）：① 在群流里展开该 Bot 回复卡（`展开全文` 或回复头展开过程）；② 进入该 Bot 专注直聊或独立直聊；③ 点击右下角单行 `✓` 或「全部已读」。同步收敛左列群绿点，两边同源无分裂。
+  3. **右下角双态雷达（点击运行中/已完成项均直进直聊）**（`src/client/RunningBotAnchor.tsx`、`src/client/MainMonitor.tsx`）：全局聚合运行中与待查看已完成 Bot（当前群 → 其他群 → 独立直聊）；有运行中保留 D112 边缘流光（双态显示 `运行中 M · 已完成 K`），纯完成态渲染静默静态绿点胶囊（零流光动画），全清归零隐藏；弹层分「运行中」与「已完成 · 待查看」（>10 折叠、单行 `✓` 标记与「全部已读」），点击运行中项或已完成项均直接进入该 Bot 专注直聊（独立 Bot 进直聊，已完成项同步标为已查看），同一 Bot 再次运行时立即回流上区绝不重复出现。
+  4. **右栏面向人聚焦：黑板与直聊长期记忆默认折叠**（`src/client/SharedDomainPanel.tsx`）：`boardsOpen` 与 `memoryOpen` 均默认 `false` 且在切换群/专注 Bot 时重置收起，折叠态保持 D62/D77 真卸载子节点；点击群流「黑板有更新 ↗」仍自动展开并定位高亮目标黑板；`groupRules` 提升为黑板上方的独立单行折叠卡（无规则时零占位）。
+- **D211 用户追加规则与一轮复验收口（2026-12-31，2.7.0，终点过滤 + M1/M2/M3/L1）**：
+  - **终点步骤过滤（用户拍板防自动委派堆砌）**：`pool.ts:projectGroup` 与 `GroupRoomView.tsx:latestReplyByMember` 均排除已触发 `approved` 或 `pending` 交接给下一跳的中间回复（`sourceReplySeq === latestReply.seq`），使多跳自动接力仅收录真正停下来的终点 Bot（永久保留至主动点开或已读）。
+  - **M1（同页签单源同步）**：`group-seen-storage.ts` 新增 `subscribeGroupMemberSeenSeqs` / `subscribeDirectBotSeenTurns` 同页签广播，`MainMonitor` 与 `GroupRoomView` 共同订阅，消除当前群点右下角 `✓`/「全部已读」后 `GroupRoomView` 旧 state 复活左列绿点。
+  - **M2（排除 `aborted` 中止幽灵绿点）**：`GroupRoomView.tsx` 两处判断收紧为严格 `stopReason === 'completed'`（与 `pool.ts` 1:1 对齐）。
+  - **M3（接力节点 16px 巨字 + 14px 灰环 + 永久样式 lint）**：清零 `src/client/**` 全部 22 处 `font: 'inherit'` 简写改为 `fontFamily: 'inherit'`（并补显式继承字号/行高），在 `scripts/check-client-style.mjs` 新增 `no-font-shorthand-inherit` 永久门禁；`SharedDomainPanel` 接力区改用紧凑 6px 静态语义圆点 `RelayStatusDot`。
+  - **L1（`groupEqual` 拆分断言）**：`d211` 拆分单改 `latestCompletedReplySeq` 与单改 `latestCompletedReplyAt` 两步校验，并补齐 M1/M2/M3/终点过滤/运行中直进直聊共 5 例专项回归（`d211` 共 12 例，`check-client-style` 共 4 例）。
+  - **右下角「运行中」点击同步直进直聊（用户追加）**：`MainMonitor.handleSelectRunningAnchor` 改为直接进入目标 Bot 专注直聊（`{ kind: 'group', groupId, focusChatId: item.chatId }`，独立 Bot 进直聊），与「已完成」交互完全统一，悬停文案同步更新。
+- **D211 UI验收官一轮真机验收收口（2026-12-31，2.7.0）**：
+  - **独立「群约定」与已删除任务折叠条消除左侧 33px 空白空洞**：`SharedDomainPanel.tsx` 两处 `<DisclosureRow>` 移除 `icon={null}`，改为懒加载 `IconChevronDownOutlineRegular` 且设 `previewChevron={false}`，收起态明确呈现下拉箭头、展开态切换为上拉箭头。
+  - **右下角双态弹层浮层阴影与防腰斩高度**：`RunningBotAnchor.tsx` 为胶囊补 `var(--dsw-elevation-panel)`、为弹层补 `var(--dsw-elevation-prominent, var(--dsw-elevation-panel))`（仍保持零 `backdropFilter` 模糊），并将 `maxHeight` 由固定 `360px` 放宽至 `min(480px, calc(100vh - 180px))` 避免双态腰斩「已完成」首行；同步更新 `d142` Med B 断言。
+  - **单行 `✓` 与「全部已读」交互反馈（二轮 CSS 优先级收口）**：`panel-chrome.tsx` 将 `.acp-running-anchor-row`、`.acp-running-anchor-more`、`.acp-completed-anchor-dismiss`、`.acp-completed-anchor-dismiss-all` 4 类控件的默认 `background: transparent` / `color` 统一收归基础 CSS class，并移除 `RunningBotAnchor.tsx` 对应 4 处内联 `background`/`color`，消除内联样式压死 `:hover` 与 `[data-active="true"]` 规则。
+  - **回归收紧**：`d211` Test ⑧ 改为切换已消未读的 `chat-a` 锁死 `M11_M1_same_tab_sync` 变异，并新增 Test ⑬ 覆盖上述 3 项 UI 验收修复（`d211` 共 13 例）。
+

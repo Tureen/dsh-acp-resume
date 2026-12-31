@@ -746,6 +746,8 @@ describe('1.9.3 Batch-2: Bot model/effort 3-tier precedence, File preview scope,
     fireEvent.click(taskCard.querySelector('[data-domain-task-toggle="T-1"]')!)
     expect(taskCard.querySelector('[data-domain-task-detail-full="T-1"]')).toBeNull()
 
+    // D211: Boards start collapsed by default; expand to inspect collapsed board preview.
+    fireEvent.click(container.querySelector('[data-shared-domain-section="boards"] button')!)
     // Board collapsed preview strips bare leading `## 结论` heading so line 1 starts with substance.
     const boardPreview = container.querySelector('[data-domain-board-preview="chat-a"]')?.textContent ?? ''
     expect(boardPreview.startsWith('结论')).toBe(false)
