@@ -59,8 +59,6 @@ import { resolveImplicitGroupReplyTarget } from '../group-reply-target.ts'
 import { extractReplyHandoffProposals, parseRoomMentions, stripRoutableAtSigns, type AmbiguousMention, type MentionCandidate } from '../room-mentions.ts'
 import {
   GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY,
-  MEMBER_REPLY_SEEN_DWELL_MS,
-  isMemberReplyCardVisible,
   parseGroupMemberSeenSeqs,
   readGroupMemberSeenSeqs,
   readGroupSeenSeqs,
@@ -169,15 +167,6 @@ const ROOM_HEADER_MEMBER_MENU_TRIGGER_RUNNING_STYLE: CSSProperties = {
   ...ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE,
   border: '0.5px solid var(--dsw-alias-state-business-primary)',
   color: 'var(--dsw-alias-state-business-primary)',
-}
-const ROOM_HEADER_MEMBER_MENU_TRIGGER_UNREAD_STYLE: CSSProperties = {
-  ...ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE,
-  border: '0.5px solid var(--dsw-alias-state-success-primary)',
-  color: 'var(--dsw-alias-state-success-primary)',
-}
-const ROOM_HEADER_MEMBER_PILL_UNREAD_STYLE: CSSProperties = {
-  border: '1px solid var(--dsw-alias-state-success-primary)',
-  background: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent)',
 }
 const FOCUS_SWITCHER_TRIGGER_DATA: Readonly<Record<string, string>> = { 'data-focus-member-switcher': '' }
 const FOCUS_SWITCHER_MENU_DATA: Readonly<Record<string, string>> = { 'data-focus-member-switcher-menu': '' }
@@ -3403,7 +3392,7 @@ const GroupReplyCard = memo(function GroupReplyCard({
     let alive = true
     setFullState({ status: 'loading' })
     sourceFor(entry.chatId).loadEntry(entry.turnSeq).then(
-      loaded => { if (alive) setFullState({ status: 'ready', entry: loaded }) },
+      loaded => { if (alive) setFullState(loaded !== undefined ? { status: 'ready', entry: loaded } : { status: 'error' }) },
       () => { if (alive) setFullState({ status: 'error' }) },
     )
     return () => { alive = false }
@@ -4769,10 +4758,12 @@ export interface GroupRoomViewProps {
   readonly onReadImage?: (groupId: string, path: string) => Promise<{ readonly mimeType: string; readonly dataUrl: string }>
   /** F02: Reports optimistic cold-start connecting chatIds so the left rail shows running status immediately. */
   readonly onOptimisticRunningChange?: (chatIds: readonly string[]) => void
-  /** D123: Reports the highest Bot reply seq actually seen by the user (room open + at bottom + page visible). */
+  /** D123 / D211: Reports the highest Bot reply seq once every member's completed reply has been explicitly viewed. */
   readonly onSeenGroupReply?: (groupId: string, seq: number) => void
-  /** D156: Reports current unread member count in this group so left-rail green dot converges. */
+  /** D156 / D211: Reports current unviewed completed member count in this group so left-rail green dot converges. */
   readonly onGroupUnreadMembersChange?: (groupId: string, unreadCount: number) => void
+  /** D211: Reports an explicit user view action (expanding a reply card or entering Focus Direct) to clear bottom-right anchor & watermarks. */
+  readonly onMarkMemberReplyViewed?: (groupId: string, chatId: string, seq: number) => void
   /** D137: Global running Bot anchor pill stacked above JumpToBottomButton in the scroll viewport corner. */
   readonly floatingRunningAnchor?: ReactNode
   /** D163 / D162: Notifies parent shell when a send fails after the user already switched away to another group/view. */
@@ -4914,6 +4905,7 @@ export function GroupRoomView({
   onOptimisticRunningChange,
   onSeenGroupReply,
   onGroupUnreadMembersChange,
+  onMarkMemberReplyViewed,
   floatingRunningAnchor,
   onCrossRoomSendFailed,
   rightPaneWidth,
@@ -4944,10 +4936,14 @@ export function GroupRoomView({
   const handledLocateNonceRef = useRef<number | undefined>(undefined)
   const pendingLocate = locateRunningChat !== undefined && handledLocateNonceRef.current !== locateRunningChat.nonce
   const expandedKey = expandedState?.key
+  const expandedKeyRef = useRef<string | undefined>(undefined)
+  expandedKeyRef.current = expandedKey
+  const markMemberReplyViewedRef = useRef<(chatId: string, seq: number) => void>(() => {})
   const flowItemsRef = useRef<readonly OrderedRoomFlowItem<ResolvedRoomMember>[]>([])
   const toggleExpanded = useCallback((key: string, opts?: { readonly openProcess?: boolean }) => {
     const matched = flowItemsRef.current.find(item => item.key === key)
     const itemKind = matched?.kind === 'running' ? 'running' : matched?.kind === 'reply' ? 'reply' : undefined
+    const opening = expandedKeyRef.current !== key
     setExpandedState(prev => {
       if (prev?.key === key) {
         setCollapsePausedFollow(true)
@@ -4955,6 +4951,14 @@ export function GroupRoomView({
       }
       return { key, openProcess: opts?.openProcess === true, itemKind }
     })
+    if (
+      opening
+      && matched?.kind === 'reply'
+      && matched.entry.stopReason !== 'error'
+      && matched.entry.stopReason !== 'cancelled'
+    ) {
+      markMemberReplyViewedRef.current(matched.entry.chatId, matched.entry.seq)
+    }
   }, [])
 
   // D153: Local optimistic user post shown immediately on send (including pasted images & file chips)
@@ -5664,6 +5668,7 @@ export function GroupRoomView({
     for (let i = 0; i < flowItems.length; i += 1) {
       const item = flowItems[i]!
       if (item.kind !== 'reply') continue
+      if (item.entry.stopReason === 'error' || item.entry.stopReason === 'cancelled') continue
       const prev = map.get(item.entry.chatId)
       if (prev === undefined || item.entry.seq > prev.seq) {
         map.set(item.entry.chatId, { seq: item.entry.seq, flowIndex: i, flowKey: item.key })
@@ -5674,6 +5679,16 @@ export function GroupRoomView({
 
   const memberSeenForGroup = memberSeenStore[activeGroup.id]
 
+  const markMemberReplyViewed = useCallback((chatId: string, seq: number) => {
+    if (!Number.isSafeInteger(seq) || seq <= 0) return
+    setMemberSeenStore(prev => {
+      if ((prev[activeGroup.id]?.[chatId] ?? 0) >= seq) return prev
+      return writeGroupMemberSeenSeqs(activeGroup.id, { [chatId]: seq })
+    })
+    onMarkMemberReplyViewed?.(activeGroup.id, chatId, seq)
+  }, [activeGroup.id, onMarkMemberReplyViewed])
+  markMemberReplyViewedRef.current = markMemberReplyViewed
+
   // D158: Capture the pre-existing group-level seen watermark synchronously on mount / group switch
   // BEFORE any effect can run, so legacy member-level initialization ALWAYS inherits the exact prior watermark.
   const initialGroupSeenByGroupRef = useRef<Map<string, number>>(new Map())
@@ -5681,7 +5696,7 @@ export function GroupRoomView({
     initialGroupSeenByGroupRef.current.set(activeGroup.id, readGroupSeenSeqs()[activeGroup.id] ?? 0)
   }
 
-  // D156 Decision #3 + D158: Legacy upgrade one-time init — when first opening a group visibly with no member watermark,
+  // D156 Decision #3 + D158 + D211: Legacy upgrade one-time init — when first opening a group visibly with no member watermark,
   // wait for `snapshot.status === 'ready'` and inherit the captured pre-mount `groupSeenSeq` (>0 marks only <= groupSeenSeq
   // as seen so newer replies stay unread; 0 marks all historical replies as seen to prevent green flood on upgrade).
   useEffect(() => {
@@ -5702,153 +5717,17 @@ export function GroupRoomView({
     setMemberSeenStore(writeGroupMemberSeenSeqs(activeGroup.id, initial))
   }, [activeGroup.id, docVisible, latestReplyByMember, memberSeenForGroup, snapshot.status, tabVisible])
 
-  const visibleSinceRef = useRef<Map<string, { readonly seq: number; readonly since: number }>>(new Map())
-  const dwellTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const lastScrollAtRef = useRef<number>(0)
-
+  // D211: Passive room scrolling / viewport dwell NEVER clears unread completed replies.
+  // Entering Focus Direct for a Bot counts as explicitly viewing that Bot's latest completed reply.
   useEffect(() => {
-    visibleSinceRef.current.clear()
-    if (dwellTimerRef.current !== undefined) {
-      clearTimeout(dwellTimerRef.current)
-      dwellTimerRef.current = undefined
-    }
-  }, [activeGroup.id, focusChatId])
-
-  const syncVisibleMemberReplies = useCallback((reason: 'settle' | 'scroll' | 'dwell' = 'settle') => {
+    if (focusedMember === undefined) return
     if (tabVisible === false || !docVisible) return
     if (snapshot.status !== 'ready') return
-    const currentGroupMap = readGroupMemberSeenSeqs()[activeGroup.id]
-    if (currentGroupMap === undefined) return
-    const updates: Record<string, number> = {}
-    if (focusedMember !== undefined) {
-      const latest = latestReplyByMember.get(focusedMember.chatId)
-      if (latest !== undefined && latest.seq > (currentGroupMap[focusedMember.chatId] ?? 0)) {
-        updates[focusedMember.chatId] = latest.seq
-      }
-    } else {
-      const virt = roomVirtualizerRef.current
-      const sc = roomScroll.scrollRef.current
-      if (virt === null || sc === null) return
-      const now = Date.now()
-      const scrollTop = sc.scrollTop
-      const viewportHeight = sc.clientHeight
-      const scRect = sc.getBoundingClientRect()
-      const virtualItems = virt.getVirtualItems()
-      const measurements = virt.measurementsCache
-      const visibleNow = new Map<string, number>()
-
-      for (const [chatId, info] of latestReplyByMember) {
-        if (info.seq <= (currentGroupMap[chatId] ?? 0)) continue
-        let visible = false
-        let measuredFromDom = false
-        if (scRect.height > 0) {
-          const escaped = info.flowKey.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
-          const rowEl = sc.querySelector<HTMLElement>(`[data-virtual-key="${escaped}"]`)
-          if (rowEl !== null) {
-            const rowRect = rowEl.getBoundingClientRect()
-            if (rowRect.height > 0) {
-              measuredFromDom = true
-              visible = isMemberReplyCardVisible(
-                { start: rowRect.top - scRect.top, size: rowRect.height },
-                0,
-                scRect.height,
-              )
-            }
-          }
-        }
-        // D158: When real DOM layout measured the mounted row, trust it exclusively (do NOT let
-        // virtualizer estimates override a 39% DOM rect into visible). Fall back only when unmeasured.
-        if (!measuredFromDom) {
-          const matched = measurements?.[info.flowIndex] ?? virtualItems.find(vi => vi.index === info.flowIndex)
-          if (matched !== undefined) {
-            visible = isMemberReplyCardVisible(
-              { start: matched.start, size: matched.size },
-              scrollTop,
-              viewportHeight,
-            )
-          }
-        }
-        if (visible) {
-          visibleNow.set(chatId, info.seq)
-        }
-      }
-
-      // Cancel dwell tracking for any member whose card left the >=40% viewport window (fast scroll flick).
-      for (const [chatId, tracked] of visibleSinceRef.current) {
-        if (visibleNow.get(chatId) !== tracked.seq) {
-          visibleSinceRef.current.delete(chatId)
-        }
-      }
-
-      // Stationary in-viewport settlement (`reason === 'settle'` with no recent scroll) clears immediately
-      // so watching a Bot finish live never flashes a 300ms green border; scrolled/jumped cards require >=300ms dwell.
-      const requireDwell = reason !== 'settle' || (now - lastScrollAtRef.current < MEMBER_REPLY_SEEN_DWELL_MS)
-      let minRemaining = Number.POSITIVE_INFINITY
-      for (const [chatId, seq] of visibleNow) {
-        const tracked = visibleSinceRef.current.get(chatId)
-        if (!requireDwell && tracked === undefined) {
-          updates[chatId] = seq
-          continue
-        }
-        const since = tracked !== undefined && tracked.seq === seq ? tracked.since : now
-        if (tracked === undefined || tracked.seq !== seq) {
-          visibleSinceRef.current.set(chatId, { seq, since })
-        }
-        const elapsed = now - since
-        if (elapsed >= MEMBER_REPLY_SEEN_DWELL_MS) {
-          updates[chatId] = seq
-          visibleSinceRef.current.delete(chatId)
-        } else {
-          minRemaining = Math.min(minRemaining, MEMBER_REPLY_SEEN_DWELL_MS - elapsed)
-        }
-      }
-
-      if (dwellTimerRef.current !== undefined) {
-        clearTimeout(dwellTimerRef.current)
-        dwellTimerRef.current = undefined
-      }
-      if (minRemaining < Number.POSITIVE_INFINITY) {
-        dwellTimerRef.current = setTimeout(() => {
-          dwellTimerRef.current = undefined
-          syncVisibleMemberRepliesRef.current('dwell')
-        }, Math.max(1, minRemaining))
-      }
+    const latest = latestReplyByMember.get(focusedMember.chatId)
+    if (latest !== undefined) {
+      markMemberReplyViewed(focusedMember.chatId, latest.seq)
     }
-    if (Object.keys(updates).length > 0) {
-      setMemberSeenStore(writeGroupMemberSeenSeqs(activeGroup.id, updates))
-    }
-  }, [activeGroup.id, docVisible, focusedMember, latestReplyByMember, roomScroll.scrollRef, snapshot.status, tabVisible])
-
-  const syncVisibleMemberRafRef = useRef<number | undefined>(undefined)
-  const syncVisibleMemberRepliesRef = useRef(syncVisibleMemberReplies)
-  syncVisibleMemberRepliesRef.current = syncVisibleMemberReplies
-  const scheduleVisibleMemberSync = useCallback((reason: 'scroll' | 'settle' = 'scroll') => {
-    if (reason === 'scroll') {
-      lastScrollAtRef.current = Date.now()
-    }
-    syncVisibleMemberRepliesRef.current(reason)
-    if (typeof requestAnimationFrame !== 'function') return
-    if (syncVisibleMemberRafRef.current !== undefined) {
-      cancelAnimationFrame(syncVisibleMemberRafRef.current)
-    }
-    syncVisibleMemberRafRef.current = requestAnimationFrame(() => {
-      syncVisibleMemberRafRef.current = undefined
-      syncVisibleMemberRepliesRef.current(reason)
-    })
-  }, [])
-  useEffect(() => () => {
-    if (syncVisibleMemberRafRef.current !== undefined && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(syncVisibleMemberRafRef.current)
-    }
-    if (dwellTimerRef.current !== undefined) {
-      clearTimeout(dwellTimerRef.current)
-      dwellTimerRef.current = undefined
-    }
-  }, [])
-
-  useEffect(() => {
-    syncVisibleMemberReplies('settle')
-  }, [syncVisibleMemberReplies, memberSeenForGroup])
+  }, [docVisible, focusedMember, latestReplyByMember, markMemberReplyViewed, snapshot.status, tabVisible])
 
   const unreadMemberChatIds = useMemo(() => {
     const unread = new Set<string>()
@@ -5884,26 +5763,17 @@ export function GroupRoomView({
     }
     return maxSeq
   }, [activeGroup.latestReplySeq, scopedEntries])
-  const maxMemberSeenSeq = useMemo(() => {
-    if (memberSeenForGroup === undefined) return 0
-    let max = 0
-    for (const seq of Object.values(memberSeenForGroup)) {
-      if (seq > max) max = seq
-    }
-    return max
-  }, [memberSeenForGroup])
   useEffect(() => {
     if (onSeenGroupReply === undefined) return
     if (tabVisible === false || !docVisible) return
-    // D158: NEVER advance group-level watermark before room data is ready and member watermarks exist,
-    // or while ANY member still has an unread reply ("group green dot = at least one member still unread").
+    // D158 + D211: NEVER advance group-level watermark before room data is ready and member watermarks exist,
+    // or while ANY member still has an unviewed completed reply.
     if (snapshot.status !== 'ready') return
     if (memberSeenForGroup === undefined) return
     if (unreadMemberChatIds.size > 0) return
     if (maxVisibleReplySeq <= 0) return
-    if (!roomScroll.followingTail && maxMemberSeenSeq < maxVisibleReplySeq) return
     onSeenGroupReply(activeGroup.id, maxVisibleReplySeq)
-  }, [activeGroup.id, docVisible, maxMemberSeenSeq, maxVisibleReplySeq, memberSeenForGroup, onSeenGroupReply, roomScroll.followingTail, snapshot.status, tabVisible, unreadMemberChatIds.size])
+  }, [activeGroup.id, docVisible, maxVisibleReplySeq, memberSeenForGroup, onSeenGroupReply, snapshot.status, tabVisible, unreadMemberChatIds.size])
 
   // D113 A1: NEVER call full-table `virtualizer.measure()` (it clears all 200+ cached row heights,
   // collapsing mounted rows back to `estimateSize`, overlapping text by ~170px and jumping scrollTop by >4000px).
@@ -5952,8 +5822,7 @@ export function GroupRoomView({
   const handleRoomScroll = useCallback(() => {
     roomScroll.onScroll()
     syncExpandedHeaderPinned()
-    scheduleVisibleMemberSync()
-  }, [roomScroll, scheduleVisibleMemberSync, syncExpandedHeaderPinned])
+  }, [roomScroll, syncExpandedHeaderPinned])
 
   const scrollRoomToBottom = useCallback(() => {
     setCollapsePausedFollow(false)
@@ -8235,21 +8104,12 @@ export function GroupRoomView({
     }
   }, [focusMemoryState.content, focusMemoryState.loading, focusedMember])
 
-  const locateUnreadMemberReply = useCallback((chatId: string): boolean => {
-    const info = latestReplyByMember.get(chatId)
-    if (info === undefined) return false
-    setLocatePausedFollow(true)
-    locateFlowIndex(info.flowIndex)
-    scheduleVisibleMemberSync()
-    return true
-  }, [latestReplyByMember, locateFlowIndex, scheduleVisibleMemberSync])
-
+  // D211: Clicking any member in the room header dropdown always opens Focus Direct cleanly.
   const handleSelectRoomMenuMember = useCallback(
     (picked: GroupMemberMenuItem) => {
-      if (picked.hasUnread === true && locateUnreadMemberReply(picked.chatId)) return
       onOpenChat(picked.chatId)
     },
-    [locateUnreadMemberReply, onOpenChat],
+    [onOpenChat],
   )
   const handleMentionRoomMenuMember = useCallback(
     (picked: GroupMemberMenuItem) => { handleQuickReply(picked.botId, picked.chatId, picked.name) },
@@ -8318,7 +8178,8 @@ export function GroupRoomView({
         cwd: m.cwd,
         running: isRunning,
         hasError: badge === 'error',
-        hasUnread: !isRunning && unreadMemberChatIds.has(m.chatId),
+        // D211: Top-bar unread green indicators retired; completed Bots live in the bottom-right anchor.
+        hasUnread: false,
         isHost: m.chatId === activeGroup.hostChatId,
       }
     }),
@@ -8548,10 +8409,8 @@ export function GroupRoomView({
               const differsFromGroupCwd = activeGroup.defaultCwd !== undefined
                 && normalizeDir(activeGroup.defaultCwd) !== ''
                 && normalizeDir(member.cwd) !== normalizeDir(activeGroup.defaultCwd)
-              const isUnreadMember = unreadMemberChatIds.has(member.chatId)
-              const pillTitle = isUnreadMember
-                ? t('roomMemberUnreadChipTitle', { name: member.name })
-                : t('roomMemberOpenChatTitle', { name: member.name, cwd: shortCwd })
+              // D211: Top-bar member chips carry zero unread green border and always open Focus Direct on click.
+              const pillTitle = t('roomMemberOpenChatTitle', { name: member.name, cwd: shortCwd })
               return (
                 <span
                   key={member.chatId}
@@ -8565,15 +8424,10 @@ export function GroupRoomView({
                   data-room-member-group={member.chatId}
                 >
                   <Pill
-                    onClick={() => {
-                      if (isUnreadMember && locateUnreadMemberReply(member.chatId)) return
-                      onOpenChat(member.chatId)
-                    }}
-                    style={isUnreadMember ? ROOM_HEADER_MEMBER_PILL_UNREAD_STYLE : undefined}
+                    onClick={() => { onOpenChat(member.chatId) }}
                     title={pillTitle}
                     data-room-member-pill={member.chatId}
-                    data-room-member-unread={isUnreadMember ? member.chatId : undefined}
-                    data-room-member-action={isUnreadMember ? 'locate-unread' : 'open'}
+                    data-room-member-action="open"
                   >
                     <span style={styles.memberPillInner}>
                       <span style={{ display: 'inline-flex', alignItems: 'center' }}>
@@ -8660,17 +8514,12 @@ export function GroupRoomView({
             })}
             {(() => {
               const runningMemberCount = roomMenuItems.reduce((acc, m) => acc + (m.running ? 1 : 0), 0)
-              const unreadMemberCount = unreadMemberChatIds.size
               const triggerStyle = runningMemberCount > 0
                 ? ROOM_HEADER_MEMBER_MENU_TRIGGER_RUNNING_STYLE
-                : unreadMemberCount > 0
-                  ? ROOM_HEADER_MEMBER_MENU_TRIGGER_UNREAD_STYLE
-                  : ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE
+                : ROOM_HEADER_MEMBER_MENU_TRIGGER_STYLE
               const triggerDataAttrs = runningMemberCount > 0
                 ? { 'data-room-members-running': String(runningMemberCount) }
-                : unreadMemberCount > 0
-                  ? { 'data-room-members-unread': String(unreadMemberCount) }
-                  : undefined
+                : undefined
               return (
                 <GroupMemberMenu
                   menuId={activeGroup.id}

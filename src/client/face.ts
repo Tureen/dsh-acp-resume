@@ -211,6 +211,10 @@ export interface PanelGroupMember {
   readonly joinSkipReason?: 'forked-from-group' | 'no-existing-session' | 'owner-bound' | 'non-direct'
   /** Memory-only: user acknowledged this member's latest failed group reply via "知道了" (D204). */
   readonly errorAcknowledged?: true
+  /** Memory-only: highest persisted `seq` when this member's latest group reply settled `completed` (D211). */
+  readonly latestCompletedReplySeq?: number
+  /** Memory-only: epoch ms of this member's latest `completed` group reply (D211). */
+  readonly latestCompletedReplyAt?: number
 }
 
 /** Group-level default handoff approval mode (D199, 2.4.0). */

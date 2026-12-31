@@ -183,6 +183,9 @@ describe('1.9.4.1 Bug Fixes (5 post-1.9.4 user-reported issues)', () => {
       />,
     )
 
+    // D211: Boards start collapsed by default; expand to assert Markdown rendering inside tiered board cards.
+    fireEvent.click(container.querySelector('[data-shared-domain-section="boards"] button')!)
+
     // Mutation guard: current tier MUST render via DetailMarkdown compact (NOT bare <p>{text}</p>!)
     const currentTier = container.querySelector('[data-board-tier-current="chat-arch"]')!
     expect(currentTier).not.toBeNull()

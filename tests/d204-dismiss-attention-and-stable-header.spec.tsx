@@ -740,6 +740,7 @@ describe('D204 · 「需要你知道」「知道了」同步消红点 + 细化�
       domain: makeDomainSource([]),
     }
 
+    const onOpenChat = vi.fn()
     const { container } = render(
       <GroupRoomView
         group={group}
@@ -749,40 +750,21 @@ describe('D204 · 「需要你知道」「知道了」同步消红点 + 细化�
         tabVisible
         sourceFor={() => idleDetailSource}
         onPostMessage={async () => ({ wokenChatIds: [], skipped: [] })}
-        onOpenChat={() => {}}
+        onOpenChat={onOpenChat}
         onOpenGroupSettings={() => {}}
         t={t}
       />,
     )
 
-    // Place scroll viewport at bottom so chat-2's early card (seq 2) is off-screen unread
-    const scroller = container.querySelector<HTMLElement>('[data-room-scroll]')!
-    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 300 })
-    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1800 })
-    Object.defineProperty(scroller, 'scrollTop', { configurable: true, writable: true, value: 1500 })
-    fireEvent.scroll(scroller)
-
-    await waitFor(() => {
-      expect(container.querySelector('[data-room-member-unread="chat-2"]')).not.toBeNull()
-    })
-
-    // Order BEFORE click: strictly join order ['chat-1', 'chat-2', 'chat-3'] (NOT ['chat-2', 'chat-1', 'chat-3']!)
+    // D211: Top-bar chips no longer display green unread borders; order stays strictly join order ['chat-1', 'chat-2', 'chat-3'].
     const beforeOrder = [...container.querySelectorAll<HTMLElement>('[data-room-member-pill]')]
       .map(el => el.getAttribute('data-room-member-pill'))
     expect(beforeOrder).toEqual(['chat-1', 'chat-2', 'chat-3'])
+    expect(container.querySelector('[data-room-member-unread]')).toBeNull()
 
-    // Click unread chip chat-2 -> locates card, then scroll card into view to clear unread
+    // Clicking chip chat-2 directly opens Focus Direct without moving any chip!
     fireEvent.click(container.querySelector<HTMLElement>('[data-room-member-pill="chat-2"]')!)
-    expect(scrollToIndexSpy).toHaveBeenCalled()
-
-    // Scroll to top where seq 2 lives -> unread clears, AND chip order stays IDENTICAL!
-    act(() => {
-      scroller.scrollTop = 0
-      fireEvent.scroll(scroller)
-    })
-    await waitFor(() => {
-      expect(container.querySelector('[data-room-member-unread="chat-2"]')).toBeNull()
-    })
+    expect(onOpenChat).toHaveBeenCalledWith('chat-2')
     const afterOrder = [...container.querySelectorAll<HTMLElement>('[data-room-member-pill]')]
       .map(el => el.getAttribute('data-room-member-pill'))
     expect(afterOrder).toEqual(['chat-1', 'chat-2', 'chat-3'])

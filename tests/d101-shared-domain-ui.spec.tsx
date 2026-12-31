@@ -255,6 +255,10 @@ describe('D101-B / D101-C SharedDomainPanel & GroupRoomView outer shell', () => 
     const aiTags = [...container.querySelectorAll('[data-tag]')].filter(el => el.textContent === zh.sharedDomainAiBadge)
     expect(aiTags.length).toBeGreaterThanOrEqual(3)
 
+    // D211: Boards section starts folded by default (unmounted); click disclosure to expand before inspecting board cards.
+    expect(container.querySelector('[data-shared-domain-boards-body]')).toBeNull()
+    fireEvent.click(container.querySelector('[data-shared-domain-section="boards"] button')!)
+
     // Collapsed board MUST NOT mount full markdown body (D62/D77), expanding mounts it!
     expect(container.querySelector('[data-domain-board-full="chat-a"]')).toBeNull()
     fireEvent.click(container.querySelector('[data-domain-board-toggle="chat-a"]')!)

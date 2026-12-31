@@ -2694,3 +2694,11 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   - **M2（冷启重连窗口接力链不隐藏/不闪屏）**：`pool.ts` `OpenWindow` 纯加法记录重连期间的 `groupId`/`startedAt`/`inReplyToSeq`，`getGroupDomain` 构造 `inFlightByChat` 时在 `this.live` 未就绪或未置 `busy` 期间同步纳入 `this.starting` 窗口，消除休眠成员 `session/load`/`thread/resume` 冷启期间接力链消失或闪烁回 `completed`。
   - **L1（过时注释清理）**：更新 `pool.ts` 3 处关于 `auto-handoff` 留在「需要你知道」的旧注释，注明常规免批已于 D210 退役、过滤器仅作历史兼容保留。
 
+### D211 · 右下角锚点承接全局「已完成（待查看）」（点击直进直聊）+ 右栏黑板与直聊记忆默认折叠（2026-12-31，2.7.0，修订 D137 / D156 / D158 / D107）
+- **依据**：用户实测反馈两点体验痛点：① 原 D156 将未读完成挂在顶栏 Bot 绿框上实用性低，且「滚进视口 300ms 自动消未读」导致未真正点开就提前消失，希望改由右下角悬浮锚点长期维护已完成态，只有主动点开该 Bot（在群内展开其回复或进入其直聊）才算已查看，点击右下角完成项直接进入该 Bot 直聊最方便；② 右侧共享域空间有限应以给人看的内容为主，默认全展开「成员黑板」日常很少看、占满下半屏。用户拍板两项合并按推荐方案落地 2.7.0。
+- **决策**：
+  1. **宿主纯内存已完成投影（零注册表持久化）**（`src/bot-group-store.ts`、`src/pool.ts`、`src/client/face.ts`、`src/client/workbench-source.ts`）：`projectGroup` 仅在成员最新群回复 `stopReason === 'completed'` 时投影 `latestCompletedReplySeq` / `latestCompletedReplyAt`（报错/中止不投影，继续归 Tier-2 红告警），绝不写入 `registry.json`；`WorkbenchStateSource` `groupEqual` 同步比较该两字段以支持跨群实时感知。
+  2. **退役顶栏绿框与被动视口消未读，改严守主动查看清除**（`src/client/GroupRoomView.tsx`、`src/client/MainMonitor.tsx`、`src/client/group-seen-storage.ts`）：移除顶栏成员芯片与 `成员 N ▾` 未读绿框及 `locateUnreadMemberReply` 点击劫持（顶栏点击回归直接进专注直聊）；移除 40% 视口交集与 300ms 停留自动清未读。仅以下主动操作推进已读水位（按群成员 `GROUP_MEMBER_SEEN_SEQ_STORAGE_KEY` 与独立直聊 `DIRECT_BOT_SEEN_TURN_STORAGE_KEY` 本地落盘，首次升级继承旧水位零泛红）：① 在群流里展开该 Bot 回复卡（`展开全文` 或回复头展开过程）；② 进入该 Bot 专注直聊或独立直聊；③ 点击右下角单行 `✓` 或「全部已读」。同步收敛左列群绿点，两边同源无分裂。
+  3. **右下角双态雷达（点击完成项直进直聊）**（`src/client/RunningBotAnchor.tsx`、`src/client/MainMonitor.tsx`）：全局聚合运行中与待查看已完成 Bot（当前群 → 其他群 → 独立直聊）；有运行中保留 D112 边缘流光（双态显示 `运行中 M · 已完成 K`），纯完成态渲染静默静态绿点胶囊（零流光动画），全清归零隐藏；弹层分「运行中」与「已完成 · 待查看」（>10 折叠、单行 `✓` 标记与「全部已读」），点击已完成项直接进入该 Bot 专注直聊（独立 Bot 进直聊）并标为已查看；运行中项保持 D137 原定位行为，同一 Bot 再次运行时立即回流上区绝不重复出现。
+  4. **右栏面向人聚焦：黑板与直聊长期记忆默认折叠**（`src/client/SharedDomainPanel.tsx`）：`boardsOpen` 与 `memoryOpen` 均默认 `false` 且在切换群/专注 Bot 时重置收起，折叠态保持 D62/D77 真卸载子节点；点击群流「黑板有更新 ↗」仍自动展开并定位高亮目标黑板；`groupRules` 提升为黑板上方的独立单行折叠卡（无规则时零占位）。
+

@@ -11,7 +11,7 @@ import { createElement, type ReactNode } from 'react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => {
   const mkIcon = (name: string) => (props: Record<string, unknown>) =>
@@ -151,6 +151,8 @@ describe('D112 Stage-1 Objective Bug Fixes', () => {
         t={t}
       />,
     )
+    // D211: Focus Bot memory starts collapsed by default; expand to verify DetailMarkdown rendering.
+    fireEvent.click(memView.container.querySelector('[data-shared-domain-section="memory"] button')!)
     const memBox = memView.container.querySelector('[data-focus-bot-memory-text]')!
     expect(memBox).not.toBeNull()
     expect(memBox.tagName).toBe('DIV')

@@ -230,6 +230,10 @@ export interface GroupMember {
   readonly joinSkipReason?: GroupJoinSkipReason
   /** Server-computed projection: true when the member's latest failure has been explicitly acknowledged via "知道了" (D204; never persisted to `registry.json`). */
   readonly errorAcknowledged?: true
+  /** Server-computed projection: highest persisted `seq` when this member's latest group reply settled `completed` (D211; never persisted to `registry.json`). */
+  readonly latestCompletedReplySeq?: number
+  /** Server-computed projection: epoch ms of this member's latest `completed` group reply (D211; never persisted to `registry.json`). */
+  readonly latestCompletedReplyAt?: number
 }
 
 /** Reserved per-pair approval policy mode for Bot-to-Bot handoffs (D132; 2.1.3 reserves schema, 2.2/2.3/2.4 wires policy UI & executor). */

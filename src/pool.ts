@@ -9285,11 +9285,13 @@ export class AcpSessionPool {
             errorAcknowledged = true
           }
         }
+        const isLatestCompleted = latestReply !== undefined && latestReply.stopReason === 'completed'
         return {
           chatId: member.chatId,
           ...(member.roleHint === undefined ? {} : { roleHint: member.roleHint }),
           displayName,
           ...(errorAcknowledged ? { errorAcknowledged: true as const } : {}),
+          ...(isLatestCompleted ? { latestCompletedReplySeq: latestReply.seq, latestCompletedReplyAt: latestReply.at } : {}),
         }
       }),
     }

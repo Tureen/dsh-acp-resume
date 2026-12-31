@@ -733,6 +733,8 @@ describe('D189 · Shared Domain Evolution (2.3.4)', () => {
     fireEvent.click(t2Link)
     expect(onPreviewFile).toHaveBeenCalledWith({ chatId: 'chat-a', path: '/repo/src/pool.ts' })
 
+    // D211: Boards start collapsed by default; expand to verify board relative-time source-seq tooltip.
+    fireEvent.click(view.container.querySelector('[data-shared-domain-section="boards"] button')!)
     // Board card header: relative-time tooltip includes source message #42, ZERO extra stale badge
     const timeEl = view.container.querySelector<HTMLElement>('[data-board-updated-time="chat-a"]')!
     expect(timeEl.title).toContain('源自第 42 条消息')

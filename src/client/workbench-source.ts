@@ -90,6 +90,8 @@ export function groupEqual(a: PanelGroupRecord, b: PanelGroupRecord): boolean {
       || am.roleHint !== bm.roleHint
       || am.displayName !== bm.displayName
       || am.errorAcknowledged !== bm.errorAcknowledged
+      || am.latestCompletedReplySeq !== bm.latestCompletedReplySeq
+      || am.latestCompletedReplyAt !== bm.latestCompletedReplyAt
     ) return false
   }
   const ap = a.handoffPolicies ?? []

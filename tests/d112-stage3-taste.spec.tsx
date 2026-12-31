@@ -501,6 +501,8 @@ describe('D112 Stage 3 Visual Hierarchy & Interaction Unification', () => {
     expect(todoBtn.getAttribute('data-domain-task-handoff-tone')).toBe('outline')
     expect(todoBtn.getAttribute('data-button-variant')).toBe('outline')
 
+    // D211: Boards start collapsed by default; expand to verify current-tier wrapper and borderless empty board.
+    fireEvent.click(container.querySelector('[data-shared-domain-section="boards"] button')!)
     const currentTier = container.querySelector('[data-board-tier-current="c1"]') as HTMLElement
     expect(currentTier.className).toContain('acp-board-current-md')
 
