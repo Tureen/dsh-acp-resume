@@ -502,7 +502,51 @@ export interface PanelGroupBoard {
   readonly sourcePostSeq?: number
 }
 
-/** Tier-2 persistent attention notice for a group (D116 Block C / D174). */
+/** State of one Bot node along a projected multi-Bot relay chain (D210). */
+export type PanelGroupRelayNodeState =
+  | 'completed'
+  | 'running'
+  | 'queued'
+  | 'awaiting-approval'
+  | 'error'
+  | 'aborted'
+
+/** One ordered Bot step in a projected multi-Bot relay chain (D210). */
+export interface PanelGroupRelayNode {
+  readonly step: number
+  readonly chatId: string
+  readonly botId?: string
+  readonly name: string
+  readonly state: PanelGroupRelayNodeState
+  readonly jumpSeq?: number
+  readonly durationMs?: number
+  readonly at: number
+  readonly handoffBy?: 'user' | 'target-bot' | 'policy'
+  readonly handoffId?: string
+}
+
+/** Overall runtime state of a projected multi-Bot relay chain (D210). */
+export type PanelGroupRelayChainState =
+  | 'running'
+  | 'queued'
+  | 'awaiting-approval'
+  | 'completed'
+
+/** Live or recently completed multi-Bot relay chain projected for the right-hand Shared Domain panel (D210). */
+export interface PanelGroupRelayChain {
+  readonly id: string
+  readonly state: PanelGroupRelayChainState
+  readonly title: string
+  readonly taskId?: string
+  readonly hopCount: number
+  readonly startedAt: number
+  readonly updatedAt: number
+  readonly completedAt?: number
+  readonly summary?: string
+  readonly nodes: readonly PanelGroupRelayNode[]
+}
+
+/** Tier-2 persistent attention notice for a group (D116 Block C / D174 / D210). */
 export interface PanelGroupAttentionNotice {
   readonly id: string
   readonly kind: 'member-error' | 'member-aborted' | 'out-of-turn-cap' | 'handoff-ignored' | 'auto-handoff' | 'auto-handoff-failed'
@@ -547,6 +591,7 @@ export interface GroupDomainSnapshot {
   readonly userAsks?: readonly PanelGroupUserAsk[]
   readonly memberAvailability?: Readonly<Record<string, PanelGroupMemberAvailability>>
   readonly attentionNotices?: readonly PanelGroupAttentionNotice[]
+  readonly relayChains?: readonly PanelGroupRelayChain[]
   readonly error?: string
   readonly fetchedAt?: number
 }

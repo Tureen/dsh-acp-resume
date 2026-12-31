@@ -2680,3 +2680,13 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   3. **实机端到端验穿**：经编译后 `lib/pool.js` 驱动真实 `codex-cli 0.170.0`（`sandbox: 'read-only'`），验证群房间带图+文本文件发送（返回 `Green; KEY_TOKEN=EMERALD-209`）与运行中带图+文本文件原生 `turn/steer` 插话（`steered` 非空、`queued: []`，返回 `Yellow — STEER_CODE=AMBER-777`），探针线程 `thread/delete` 清理归零。
   4. **兼容性与测试同步**：新增 `tests/d209-codex-images-files-steer.spec.ts`（6 例）；同步更新 `d113-host-fixes.spec.ts`（显式 `capabilities: { image: false }` 变体守旧前置拦截）、`d119-phase2-gates.spec.ts` 与 `d206-codex-mcp-and-steer.spec.ts` 的 3 处旧断言。
 - **D209 复验收口（2026-12-30，2.5.2，L1–L3）**：同步更新 `README.en.md` Codex 能力行（补充图片、文件附件与带附件 `turn/steer`）（L1）；收窄 `connection-codex.ts` `formatCodexResourceText` 豁免前缀为 `[Attached binary file:` / `[Attached file:` 并在 `d209` 补齐 `[Attached notes]` 普通文本文件头断言（L2）；更新 `pool.ts` 两处过时 `prompt-handoff` / `Codex` 排队注释（L3）。
+
+### D210 · 自动免批记录降噪与右栏「进行中的接力」多 Bot 运行态链路视图（2026-12-31，2.6.0，修订 D174）
+- **依据**：2.4.0（D199）默认全放行免批后，多人活跃群的右栏「需要你知道」会被大量按对子聚类的常规 `auto-handoff` 历史卡片占满，挤占「群组工作事项」与「成员黑板」首屏；用户真正需要观测的是当前仍在运行、尚未停止的多 Bot 长程接力链路及其经过的各个节点 Bot，并在接力结束后短时保留几分钟便于回看。
+- **决策**：
+  1. **常规免批移出「需要你知道」**：`AcpSessionPool.projectGroupAttentionNotices` 不再为正常成功的 `auto-policy` 交接生成 `kind: 'auto-handoff'` 通知（`auto-handoff-failed` 目标执行出错与唤醒回滚仍照常告警且支持「知道了」消掉）；群消息流继续保留每次自动交接的轻量系统留痕，审批规则统一在「组设置 → 交接审批」管理。
+  2. **纯实时派生 `projectGroupRelayChains`（零新落盘表）**（`src/bot-group-store.ts` + `src/pool.ts`）：直接从 `groups/<id>.jsonl` 的 `handoff.sourceReplySeq` / `inReplyToSeq` 链、`live.inFlight`、`queuedSendsByChat`（`reason: 'handoff-target-busy'`）与 `handoffs` 实时派生 `GroupRelayChain[]` 并随 `workbenchGroupDomain`（`relayChains` 纯加法字段）下发：
+     - 仅收录多 Bot 接力（`nodes.length >= 2`）：`running`（链尾在途）、`queued`（目标正忙排队接棒）、多跳后撞闸门的 `awaiting-approval`（要求源回复本身已有前置交接，避免重复单跳「待你拍板」卡），以及正常结算后保留 **5 分钟**（`GROUP_RELAY_COMPLETED_TTL_MS = 300_000`）的叶节点 `completed` 链。
+     - 单 Bot 普通问答不入链；已有后继回复/在途/排队/多跳待批的中间回复不重复出卡；往返循环按 `reply.seq` 去重保留真实经过节点；标题优先取关联工作事项标题（不露内部 `T-N`），无任务时回落首轮触发帖正文或最新交接摘要。
+  3. **右栏只读接力视图与引用稳定**（`src/client/SharedDomainPanel.tsx`、`src/client/workbench-source.ts`）：置于「待你拍板」下方、「需要你知道」上方，无接力时零占位；仅剩刚完成链时标题切换为「最近接力」，并按客户端时钟过滤超时 5 分钟的已完成链；>5 节点的长链默认折叠中间跳数支持一键展开/收起，点击节点直达对应群流回复；零表单写控件，严守 D101-B 共享域只读边界。
+

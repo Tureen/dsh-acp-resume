@@ -108,6 +108,7 @@ import {
   parseRoomMentions,
   stripRoutableAtSigns,
   projectGroupHandoffs,
+  projectGroupRelayChains,
   projectGroupUserAsks,
   redactTaskActivities,
   renderNonceFencedJson,
@@ -141,6 +142,7 @@ import {
   type GroupPostFile,
   type GroupPostImage,
   type GroupRecord,
+  type GroupRelayChain,
   type GroupReplyPost,
   type GroupRoomEntry,
   type GroupSystemNotice,
@@ -4948,7 +4950,7 @@ export class AcpSessionPool {
 
   /**
    * Read the full shared domain state (tasks + soft-deleted tasks + per-member boards + projected handoffs +
-   * member sendability) for one group (D101-B / D101-C / D116).
+   * live/recent multi-Bot relay chains + member sendability + Tier-2 alerts) for one group (D101-B / D101-C / D116 / D210).
    */
   getGroupDomain(groupId: string, backendStatus?: BackendStatusSnapshot): {
     readonly groupId: string
@@ -4960,6 +4962,7 @@ export class AcpSessionPool {
     readonly userAsks: readonly ProjectedGroupUserAsk[]
     readonly memberAvailability: Readonly<Record<string, GroupMemberAvailability>>
     readonly attentionNotices: readonly GroupAttentionNotice[]
+    readonly relayChains: readonly GroupRelayChain[]
   } {
     const group = this.registry.getGroup(groupId)
     if (group === undefined) throw new Error(`acp-resume: unknown group ${groupId}`)
@@ -4969,8 +4972,25 @@ export class AcpSessionPool {
     const handoffs = this.reconcileGroupHandoffs(groupId)
     const userAsks = this.reconcileGroupUserAsks(groupId)
     const attentionNotices = this.projectGroupAttentionNotices(groupId, handoffs, backendStatus)
+    const inFlightByChat = new Map<string, { readonly startedAt: number; readonly inReplyToSeq?: number }>()
+    const queuedHandoffs: Array<{ readonly chatId: string; readonly handoffId: string; readonly createdAt: number }> = []
     const memberAvailability: Record<string, GroupMemberAvailability> = {}
     for (const member of group.members) {
+      const live = this.live.get(member.chatId)
+      if (live !== undefined && live.busy && live.closing === undefined && live.inFlight !== undefined && live.inFlight.groupId === groupId) {
+        inFlightByChat.set(member.chatId, {
+          startedAt: live.inFlight.startedAt,
+          ...(live.inFlight.inReplyToSeq === undefined ? {} : { inReplyToSeq: live.inFlight.inReplyToSeq }),
+        })
+      }
+      const queue = this.queuedSendsByChat.get(member.chatId)
+      if (queue !== undefined) {
+        for (const item of queue) {
+          if (item.groupId === groupId && item.reason === 'handoff-target-busy' && item.fromHandoffId !== undefined) {
+            queuedHandoffs.push({ chatId: member.chatId, handoffId: item.fromHandoffId, createdAt: item.queuedAt })
+          }
+        }
+      }
       const diag = this.diagnoseMemberSendability(member.chatId, backendStatus)
       memberAvailability[member.chatId] = diag.ok
         ? { busy: false }
@@ -4978,6 +4998,14 @@ export class AcpSessionPool {
           ? { busy: true }
           : { busy: false, unavailableReason: diag.detail }
     }
+    const relayChains = projectGroupRelayChains({
+      entries: this.groupLog.read(groupId),
+      handoffs,
+      tasks: taskSnap.active,
+      peers: peers.map(p => ({ chatId: p.chatId, name: p.name, ...(p.botId === undefined ? {} : { botId: p.botId }) })),
+      inFlightByChat,
+      queuedHandoffs,
+    })
     return {
       groupId,
       tasksRevision: taskSnap.revision,
@@ -4988,6 +5016,7 @@ export class AcpSessionPool {
       userAsks,
       memberAvailability,
       attentionNotices,
+      relayChains,
     }
   }
 
@@ -9798,104 +9827,32 @@ export class AcpSessionPool {
       }
     }
 
-    // D174 + D175 L3/L4: Include policy auto-approved handoffs ONLY for currently active enabled policies
-    // (clearing the notice immediately on "关闭免批" and resetting counts when a pair is re-configured),
-    // and surface target execution errors (`outcome === 'failed'`) as `auto-handoff-failed` instead of success.
+    // D175 L4 / D210: Routine successful `auto-handoff` history is NO LONGER surfaced in Tier-2 "需要你知道"
+    // (replaced by live/recent multi-Bot `relayChains` while room stream preserves system trace and Group Settings
+    // manages rules). Target execution errors (`outcome === 'failed'`) still surface as dismissible `auto-handoff-failed` alerts.
     const effectiveHandoffs = reconciledHandoffs ?? this.reconcileGroupHandoffs(groupId)
-    const enabledPolicies = (group.handoffPolicies ?? []).filter(p => p.enabled)
-    const resolveEffectivePolicy = (fromBotId: string, toBotId: string): GroupHandoffPolicy | undefined =>
-      enabledPolicies.find(p => p.fromBotId === fromBotId && p.toBotId === toBotId)
-      ?? enabledPolicies.find(p => p.fromBotId === GROUP_HANDOFF_POLICY_ANY_BOT && p.toBotId === toBotId)
-    const isGroupDefaultAuto = group.handoffDefaultMode === 'auto'
-    const autoAggByKey = new Map<string, {
-      id: string
-      at: number
-      authorName: string
-      summary: string
-      postSeq?: number
-      handoffId: string
-      policyId?: string
-      fromBotId?: string
-      toBotId?: string
-      count: number
-    }>()
     for (const h of effectiveHandoffs) {
       if (h.state !== 'approved' || h.approvalMode !== 'auto-policy') continue
+      if (h.outcome !== 'failed') continue
       const fromBotId = this.registry.get(h.fromChatId)?.botId
       const toBotId = this.registry.get(h.targetChatId)?.botId
       const route = `${h.fromName} → ${h.targetName}`
-      if (h.outcome === 'failed') {
-        notices.push({
-          id: `auto-outcome-fail:${h.handoffId}`,
-          kind: 'auto-handoff-failed',
-          at: h.updatedAt,
-          chatId: h.targetChatId,
-          authorName: route,
-          summary: '自动交接后目标执行出错',
-          ...(h.outcomeReplySeq !== undefined
-            ? { postSeq: h.outcomeReplySeq }
-            : h.approvedPostSeq !== undefined
-              ? { postSeq: h.approvedPostSeq }
-              : {}),
-          handoffId: h.handoffId,
-          ...(h.policyId === undefined ? {} : { policyId: h.policyId }),
-          ...(fromBotId === undefined ? {} : { fromBotId }),
-          ...(toBotId === undefined ? {} : { toBotId }),
-        })
-        continue
-      }
-      if (fromBotId === undefined || toBotId === undefined) continue
-      const pairKey = `${fromBotId}->${toBotId}`
-      const matched = resolveEffectivePolicy(fromBotId, toBotId)
-      if (matched?.mode === 'require-approval') continue
-      let effectivePolicyId: string
-      if (matched !== undefined) {
-        if (matched.createdAt !== undefined && h.createdAt < matched.createdAt && h.updatedAt < matched.createdAt) {
-          continue
-        }
-        effectivePolicyId = matched.id
-      } else if (isGroupDefaultAuto) {
-        effectivePolicyId = GROUP_DEFAULT_AUTO_POLICY_ID
-      } else {
-        continue
-      }
-      const prev = autoAggByKey.get(pairKey)
-      if (prev === undefined) {
-        autoAggByKey.set(pairKey, {
-          id: effectivePolicyId === GROUP_DEFAULT_AUTO_POLICY_ID ? `auto:default:${pairKey}` : `auto:${effectivePolicyId}`,
-          at: h.updatedAt,
-          authorName: route,
-          summary: h.summary ?? h.intent,
-          ...(h.approvedPostSeq === undefined ? {} : { postSeq: h.approvedPostSeq }),
-          handoffId: h.handoffId,
-          policyId: effectivePolicyId,
-          fromBotId,
-          toBotId,
-          count: 1,
-        })
-      } else {
-        prev.count += 1
-        if (h.updatedAt >= prev.at) {
-          prev.at = h.updatedAt
-          prev.summary = h.summary ?? h.intent
-          prev.handoffId = h.handoffId
-          if (h.approvedPostSeq !== undefined) prev.postSeq = h.approvedPostSeq
-        }
-      }
-    }
-    for (const agg of autoAggByKey.values()) {
       notices.push({
-        id: agg.id,
-        kind: 'auto-handoff',
-        at: agg.at,
-        authorName: agg.authorName,
-        summary: agg.summary,
-        ...(agg.postSeq === undefined ? {} : { postSeq: agg.postSeq }),
-        handoffId: agg.handoffId,
-        ...(agg.policyId === undefined ? {} : { policyId: agg.policyId }),
-        ...(agg.fromBotId === undefined ? {} : { fromBotId: agg.fromBotId }),
-        ...(agg.toBotId === undefined ? {} : { toBotId: agg.toBotId }),
-        count: agg.count,
+        id: `auto-outcome-fail:${h.handoffId}`,
+        kind: 'auto-handoff-failed',
+        at: h.updatedAt,
+        chatId: h.targetChatId,
+        authorName: route,
+        summary: '自动交接后目标执行出错',
+        ...(h.outcomeReplySeq !== undefined
+          ? { postSeq: h.outcomeReplySeq }
+          : h.approvedPostSeq !== undefined
+            ? { postSeq: h.approvedPostSeq }
+            : {}),
+        handoffId: h.handoffId,
+        ...(h.policyId === undefined ? {} : { policyId: h.policyId }),
+        ...(fromBotId === undefined ? {} : { fromBotId }),
+        ...(toBotId === undefined ? {} : { toBotId }),
       })
     }
     const failures = this.autoHandoffFailuresByGroup.get(groupId)

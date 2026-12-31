@@ -700,15 +700,26 @@ describe('D199 · Default Auto-All Mode, Unlimited Hops, Wildcard Gates & Relaxe
 
       await Promise.all(pool.postToGroupRoom(group.id, '@BotA 发起默认全放行').wakes)
       await waitFor(() => {
-        const notices = pool.getGroupDomain(group.id).attentionNotices
-        expect(notices.some(n => n.kind === 'auto-handoff' && n.policyId === GROUP_DEFAULT_AUTO_POLICY_ID)).toBe(true)
+        const dom = pool.getGroupDomain(group.id)
+        expect(dom.handoffs.some(h => h.state === 'approved' && h.policyId === GROUP_DEFAULT_AUTO_POLICY_ID)).toBe(true)
       }, { timeout: 3_000 })
 
-      const notice = pool.getGroupDomain(group.id).attentionNotices.find(
-        n => n.kind === 'auto-handoff' && n.policyId === GROUP_DEFAULT_AUTO_POLICY_ID,
-      )!
-      expect(notice.fromBotId).toBe(botA.id)
-      expect(notice.toBotId).toBe(botB.id)
+      // D210: Routine default auto-all handoffs no longer clutter Tier-2 "需要你知道", and appear in `relayChains` instead.
+      expect(pool.getGroupDomain(group.id).attentionNotices.some(n => n.kind === 'auto-handoff')).toBe(false)
+      expect(pool.getGroupDomain(group.id).relayChains.length).toBeGreaterThanOrEqual(1)
+
+      // Synthetic legacy `auto-handoff` notice still renders one-click「设为需审批」in SharedDomainPanel for backward compatibility.
+      const notice: PanelGroupAttentionNotice = {
+        id: `auto:default:${botA.id}->${botB.id}`,
+        kind: 'auto-handoff',
+        at: Date.now(),
+        authorName: 'BotA → BotB',
+        summary: '默认全放行自动交接',
+        policyId: GROUP_DEFAULT_AUTO_POLICY_ID,
+        fromBotId: botA.id,
+        toBotId: botB.id,
+        count: 1,
+      }
 
       // Render SharedDomainPanel in `auto` mode with this notice + one pending handoff (e.g. high-risk)
       const onApprovePendingHandoff = vi.fn(async () => {})

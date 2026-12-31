@@ -340,12 +340,11 @@ describe('D204 · 「需要你知道」「知道了」同步消红点 + 细化�
       expect(projected1.members.find(m => m.chatId === memA.chatId)?.errorAcknowledged).toBe(true)
       expect(projected1.members.find(m => m.chatId === memB.chatId)?.errorAcknowledged).toBeUndefined()
 
-      // Dismiss all remaining alerts -> auto-handoff stays!
+      // Dismiss all remaining alerts -> zero attention notices remain (D210: routine auto-handoff never clutters "需要你知道")
       const resAll = pool.dismissGroupAttention(group.id)
       expect(resAll.dismissedIds).toEqual([`abort:${memB.chatId}:${abort1.seq}`])
       const afterAll = pool.getGroupDomain(group.id)
-      expect(afterAll.attentionNotices.every(n => n.kind === 'auto-handoff')).toBe(true)
-      expect(afterAll.attentionNotices.length).toBe(1)
+      expect(afterAll.attentionNotices).toHaveLength(0)
       expect(project(pool).attentionCount ?? 0).toBe(0)
 
       // `attention-dismissed` NEVER leaks into room posts or MCP helpers

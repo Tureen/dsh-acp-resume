@@ -849,7 +849,458 @@ export interface GroupReplyPost {
   readonly freshSession?: true
 }
 
-/** Tier-2 persistent attention notice projected for a group (D116 Block C / D174 — never steals focus or pops a modal). */
+/** Retention window (5 minutes) for recently completed multi-Bot relay chains in the right panel (D210). */
+export const GROUP_RELAY_COMPLETED_TTL_MS = 5 * 60 * 1000
+
+/** State of one Bot node along a projected multi-Bot relay chain (D210). */
+export type GroupRelayNodeState =
+  | 'completed'
+  | 'running'
+  | 'queued'
+  | 'awaiting-approval'
+  | 'error'
+  | 'aborted'
+
+/** One ordered Bot step in a projected multi-Bot relay chain (D210; pure derived view, never persisted). */
+export interface GroupRelayNode {
+  /** 1-based step index along the relay chain. */
+  readonly step: number
+  readonly chatId: string
+  readonly botId?: string
+  readonly name: string
+  readonly state: GroupRelayNodeState
+  /** Room log `seq` to jump to when clicked (reply seq or approved handoff trace seq). */
+  readonly jumpSeq?: number
+  /** Settled turn duration in ms when known. */
+  readonly durationMs?: number
+  /** Epoch ms when this node started (`running`), settled (`completed`/`error`/`aborted`), or was queued/proposed. */
+  readonly at: number
+  /** How execution transitioned into this node (omitted for step 1). */
+  readonly handoffBy?: GroupHandoffResolvedBy
+  /** Handoff ID that transitioned execution into this node (omitted for step 1). */
+  readonly handoffId?: string
+}
+
+/** Overall runtime state of a projected multi-Bot relay chain (D210). */
+export type GroupRelayChainState =
+  | 'running'
+  | 'queued'
+  | 'awaiting-approval'
+  | 'completed'
+
+/** Live or recently completed multi-Bot relay chain projected for the right-hand Shared Domain panel (D210). */
+export interface GroupRelayChain {
+  /** Stable deterministic ID for React reconciliation. */
+  readonly id: string
+  readonly state: GroupRelayChainState
+  /** Human-readable title (linked task title, trigger post excerpt, or first-hop summary — NEVER internal `T-N`). */
+  readonly title: string
+  readonly taskId?: string
+  /** Number of handoff hops (`nodes.length - 1`, always >= 1). */
+  readonly hopCount: number
+  readonly startedAt: number
+  readonly updatedAt: number
+  readonly completedAt?: number
+  /** Concise latest-hop summary when available. */
+  readonly summary?: string
+  /** Ordered sequence of visited Bot nodes (`nodes.length >= 2`). */
+  readonly nodes: readonly GroupRelayNode[]
+}
+
+/** Pure input for {@link projectGroupRelayChains} (D210). */
+export interface ProjectGroupRelayChainsInput {
+  readonly entries: readonly GroupRoomEntry[]
+  readonly handoffs: readonly ProjectedGroupHandoff[]
+  readonly tasks: readonly { readonly id: string; readonly title: string; readonly deletedAt?: number }[]
+  readonly peers: readonly { readonly chatId: string; readonly name: string; readonly botId?: string }[]
+  readonly inFlightByChat: ReadonlyMap<string, { readonly startedAt: number; readonly inReplyToSeq?: number }>
+  readonly queuedHandoffs: readonly { readonly chatId: string; readonly handoffId: string; readonly createdAt: number }[]
+  readonly now?: number
+  readonly completedTtlMs?: number
+}
+
+const RELAY_MAX_CHAIN_STEPS = 24
+const RELAY_MAX_COMPLETED_CHAINS = 5
+const RELAY_MAX_TOTAL_CHAINS = 10
+
+function clipRelayText(raw: string, maxChars: number): string {
+  const normalized = raw.replace(/\s+/g, ' ').trim()
+  if (normalized === '') return ''
+  const chars = Array.from(normalized)
+  return chars.length <= maxChars ? normalized : `${chars.slice(0, maxChars).join('')}…`
+}
+
+function stripLeadingMentions(raw: string): string {
+  return raw.replace(/^(?:[@＠]\S+\s+)+/, '').trim()
+}
+
+/**
+ * Derive currently active (`running` / `queued` / multi-hop `awaiting-approval`) and recently completed
+ * (within `completedTtlMs`, default 5 min) multi-Bot relay chains purely from persisted `groups/<id>.jsonl`
+ * entries + live memory state (`inFlightByChat`, `queuedHandoffs`, `handoffs`) (D210).
+ *
+ * - Single-Bot ordinary Q&A turns (zero handoff hops) are NEVER included.
+ * - Single-hop unapproved proposals (`A -> B pending` with no prior hop) are omitted so they never duplicate
+ *   the "待你拍板" card directly above; multi-hop chains paused at a gate (`A -> B -> C pending`) ARE included.
+ * - Interior nodes whose reply already led to a downstream reply, running turn, queued handoff, or paused
+ *   multi-hop proposal are never emitted again as separate completed cards.
+ */
+export function projectGroupRelayChains(input: ProjectGroupRelayChainsInput): readonly GroupRelayChain[] {
+  const now = input.now ?? Date.now()
+  const completedTtlMs = input.completedTtlMs ?? GROUP_RELAY_COMPLETED_TTL_MS
+
+  const replyBySeq = new Map<number, GroupReplyPost>()
+  const postBySeq = new Map<number, GroupUserPost>()
+  const approvedBySeq = new Map<number, {
+    readonly seq: number
+    readonly at: number
+    readonly handoff: GroupHandoffMeta
+    readonly summary?: string
+  }>()
+
+  for (const entry of input.entries) {
+    if (entry.kind === 'reply') {
+      replyBySeq.set(entry.seq, entry)
+    } else if (entry.kind === 'post') {
+      if (entry.handoff !== undefined) {
+        approvedBySeq.set(entry.seq, {
+          seq: entry.seq,
+          at: entry.at,
+          handoff: entry.handoff,
+          summary: entry.text,
+        })
+      } else {
+        postBySeq.set(entry.seq, entry)
+      }
+    } else if (entry.kind === 'system' && entry.event === 'handoff-approved' && entry.handoff !== undefined) {
+      approvedBySeq.set(entry.seq, {
+        seq: entry.seq,
+        at: entry.at,
+        handoff: entry.handoff,
+        ...(entry.summary === undefined ? {} : { summary: entry.summary }),
+      })
+    }
+  }
+
+  const handoffById = new Map<string, ProjectedGroupHandoff>()
+  for (const h of input.handoffs) handoffById.set(h.handoffId, h)
+
+  const taskTitleById = new Map<string, string>()
+  for (const task of input.tasks) {
+    if (task.deletedAt === undefined && task.title.trim() !== '') {
+      taskTitleById.set(task.id, task.title.trim())
+    }
+  }
+
+  const peerByChatId = new Map<string, { readonly chatId: string; readonly name: string; readonly botId?: string }>()
+  for (const peer of input.peers) peerByChatId.set(peer.chatId, peer)
+
+  const resolveMember = (chatId: string, fallbackName?: string, fallbackBotId?: string): { readonly name: string; readonly botId?: string } => {
+    const peer = peerByChatId.get(chatId)
+    const name = peer?.name ?? (fallbackName !== undefined && fallbackName.trim() !== '' ? fallbackName.trim() : chatId)
+    const botId = peer?.botId ?? fallbackBotId
+    return { name, ...(botId === undefined ? {} : { botId }) }
+  }
+
+  const walkBackReplies = (tail: GroupReplyPost): readonly GroupReplyPost[] => {
+    const chain: GroupReplyPost[] = []
+    const visited = new Set<number>()
+    let cursor: GroupReplyPost | undefined = tail
+    while (cursor !== undefined && !visited.has(cursor.seq) && chain.length < RELAY_MAX_CHAIN_STEPS) {
+      visited.add(cursor.seq)
+      chain.unshift(cursor)
+      const prevSeq: number | undefined = cursor.handoff?.sourceReplySeq
+      cursor = prevSeq !== undefined ? replyBySeq.get(prevSeq) : undefined
+    }
+    return chain
+  }
+
+  const replyToNode = (rep: GroupReplyPost, step: number): GroupRelayNode => {
+    const member = resolveMember(rep.chatId, rep.authorName, rep.botId)
+    const state: GroupRelayNodeState = rep.stopReason === 'error'
+      ? 'error'
+      : rep.stopReason === 'aborted'
+        ? 'aborted'
+        : 'completed'
+    return {
+      step,
+      chatId: rep.chatId,
+      ...(member.botId === undefined ? {} : { botId: member.botId }),
+      name: member.name,
+      state,
+      jumpSeq: rep.seq,
+      ...(rep.durationMs === undefined ? {} : { durationMs: rep.durationMs }),
+      at: rep.at,
+      ...(step > 1 && rep.handoff?.by !== undefined ? { handoffBy: rep.handoff.by } : {}),
+      ...(step > 1 && rep.handoff?.handoffId !== undefined ? { handoffId: rep.handoff.handoffId } : {}),
+    }
+  }
+
+  const buildNodesFromReplies = (replies: readonly GroupReplyPost[]): GroupRelayNode[] => {
+    const nodes: GroupRelayNode[] = []
+    const first = replies[0]
+    // If the earliest reply in a trimmed log still has `handoff.fromChatId` whose source reply fell off the 500-line
+    // retention window, synthesize step 1 from its provenance metadata so the relay still shows >= 2 nodes cleanly.
+    if (first !== undefined && first.handoff !== undefined && first.handoff.sourceReplySeq !== undefined && !replyBySeq.has(first.handoff.sourceReplySeq)) {
+      const fromChatId = first.handoff.fromChatId
+      if (fromChatId !== undefined && fromChatId !== first.chatId) {
+        const fromMember = resolveMember(fromChatId, first.handoff.fromName)
+        nodes.push({
+          step: 1,
+          chatId: fromChatId,
+          ...(fromMember.botId === undefined ? {} : { botId: fromMember.botId }),
+          name: fromMember.name,
+          state: 'completed',
+          at: Math.max(0, first.at - (first.durationMs ?? 0)),
+        })
+      }
+    }
+    for (const rep of replies) {
+      nodes.push(replyToNode(rep, nodes.length + 1))
+    }
+    return nodes
+  }
+
+  const deriveTitle = (
+    replies: readonly GroupReplyPost[],
+    nodes: readonly GroupRelayNode[],
+    tailTaskId: string | undefined,
+    tailSummary: string | undefined,
+  ): { readonly title: string; readonly taskId?: string } => {
+    const candidateTaskIds: string[] = []
+    if (tailTaskId !== undefined && tailTaskId !== '') candidateTaskIds.push(tailTaskId)
+    for (let i = replies.length - 1; i >= 0; i -= 1) {
+      const rep = replies[i]!
+      if (rep.handoff?.taskId) candidateTaskIds.push(rep.handoff.taskId)
+      for (const act of rep.activities ?? []) {
+        if (act.taskId) candidateTaskIds.push(act.taskId)
+      }
+    }
+    for (const tid of candidateTaskIds) {
+      const title = taskTitleById.get(tid)
+      if (title !== undefined) return { title: clipRelayText(title, 56), taskId: tid }
+    }
+    const rootReply = replies[0]
+    if (rootReply !== undefined && rootReply.inReplyToSeq > 0) {
+      const triggerPost = postBySeq.get(rootReply.inReplyToSeq)
+      if (triggerPost !== undefined) {
+        const cleaned = clipRelayText(stripLeadingMentions(triggerPost.text), 48)
+        if (cleaned !== '') return { title: cleaned }
+      }
+    }
+    if (tailSummary !== undefined) {
+      const cleaned = clipRelayText(tailSummary, 48)
+      if (cleaned !== '') return { title: cleaned }
+    }
+    const first = nodes[0]
+    const last = nodes.at(-1)
+    return { title: first && last ? `${first.name} → ${last.name}` : '多 Bot 接力' }
+  }
+
+  const chainStartAt = (nodes: readonly GroupRelayNode[], fallbackAt: number): number => {
+    const first = nodes[0]
+    if (first === undefined) return fallbackAt
+    return Math.max(0, first.at - (first.durationMs ?? 0))
+  }
+
+  const consumedSourceReplySeqs = new Set<number>()
+  for (const rep of replyBySeq.values()) {
+    if (rep.handoff?.sourceReplySeq !== undefined) {
+      consumedSourceReplySeqs.add(rep.handoff.sourceReplySeq)
+    }
+  }
+
+  const activeChains: GroupRelayChain[] = []
+  const activeHandoffIds = new Set<string>()
+
+  // 1. Running tips: in-flight turns woken by an approved handoff.
+  for (const [chatId, inf] of input.inFlightByChat) {
+    if (inf.inReplyToSeq === undefined) continue
+    const approved = approvedBySeq.get(inf.inReplyToSeq)
+    if (approved === undefined || approved.handoff.targetChatId !== chatId) continue
+    const h = approved.handoff.handoffId ? handoffById.get(approved.handoff.handoffId) : undefined
+    const sourceReply = approved.handoff.sourceReplySeq !== undefined
+      ? replyBySeq.get(approved.handoff.sourceReplySeq)
+      : undefined
+    const prefixReplies = sourceReply !== undefined ? walkBackReplies(sourceReply) : []
+    const nodes = buildNodesFromReplies(prefixReplies)
+    if (nodes.length === 0 && approved.handoff.fromChatId !== undefined && approved.handoff.fromChatId !== chatId) {
+      const fromMember = resolveMember(approved.handoff.fromChatId, approved.handoff.fromName)
+      nodes.push({
+        step: 1,
+        chatId: approved.handoff.fromChatId,
+        ...(fromMember.botId === undefined ? {} : { botId: fromMember.botId }),
+        name: fromMember.name,
+        state: 'completed',
+        at: approved.at,
+      })
+    }
+    if (nodes.length === 0) continue
+    if (sourceReply !== undefined) consumedSourceReplySeqs.add(sourceReply.seq)
+    if (approved.handoff.handoffId) activeHandoffIds.add(approved.handoff.handoffId)
+    const targetMember = resolveMember(chatId)
+    nodes.push({
+      step: nodes.length + 1,
+      chatId,
+      ...(targetMember.botId === undefined ? {} : { botId: targetMember.botId }),
+      name: targetMember.name,
+      state: 'running',
+      jumpSeq: approved.seq,
+      at: inf.startedAt,
+      ...(approved.handoff.by === undefined ? {} : { handoffBy: approved.handoff.by }),
+      ...(approved.handoff.handoffId === undefined ? {} : { handoffId: approved.handoff.handoffId }),
+    })
+    const summaryRaw = h?.summary ?? h?.intent
+    const summary = summaryRaw !== undefined ? clipRelayText(summaryRaw, 90) : undefined
+    const { title, taskId } = deriveTitle(prefixReplies, nodes, approved.handoff.taskId ?? h?.taskId, summary)
+    const rootSeq = prefixReplies[0]?.seq ?? approved.seq
+    activeChains.push({
+      id: `relay:run:${rootSeq}:${chatId}:${approved.seq}`,
+      state: 'running',
+      title,
+      ...(taskId === undefined ? {} : { taskId }),
+      hopCount: nodes.length - 1,
+      startedAt: chainStartAt(nodes, inf.startedAt),
+      updatedAt: inf.startedAt,
+      ...(summary === undefined || summary === '' ? {} : { summary }),
+      nodes,
+    })
+  }
+
+  // 2. Queued tips: policy-approved handoffs waiting for a busy target Bot to finish its current turn.
+  for (const q of input.queuedHandoffs) {
+    if (activeHandoffIds.has(q.handoffId)) continue
+    const h = handoffById.get(q.handoffId)
+    if (h === undefined || h.state !== 'approved' || h.targetChatId !== q.chatId) continue
+    const sourceReply = h.sourceReplySeq !== undefined ? replyBySeq.get(h.sourceReplySeq) : undefined
+    const prefixReplies = sourceReply !== undefined ? walkBackReplies(sourceReply) : []
+    const nodes = buildNodesFromReplies(prefixReplies)
+    if (nodes.length === 0 && h.fromChatId !== q.chatId) {
+      const fromMember = resolveMember(h.fromChatId, h.fromName)
+      nodes.push({
+        step: 1,
+        chatId: h.fromChatId,
+        ...(fromMember.botId === undefined ? {} : { botId: fromMember.botId }),
+        name: fromMember.name,
+        state: 'completed',
+        at: h.createdAt,
+      })
+    }
+    if (nodes.length === 0) continue
+    if (sourceReply !== undefined) consumedSourceReplySeqs.add(sourceReply.seq)
+    activeHandoffIds.add(h.handoffId)
+    const targetMember = resolveMember(q.chatId, h.targetName)
+    nodes.push({
+      step: nodes.length + 1,
+      chatId: q.chatId,
+      ...(targetMember.botId === undefined ? {} : { botId: targetMember.botId }),
+      name: targetMember.name,
+      state: 'queued',
+      ...(sourceReply === undefined ? {} : { jumpSeq: sourceReply.seq }),
+      at: q.createdAt,
+      handoffBy: h.resolvedBy ?? 'policy',
+      handoffId: h.handoffId,
+    })
+    const summaryRaw = h.summary ?? h.intent
+    const summary = summaryRaw !== undefined ? clipRelayText(summaryRaw, 90) : undefined
+    const { title, taskId } = deriveTitle(prefixReplies, nodes, h.taskId, summary)
+    const rootSeq = prefixReplies[0]?.seq ?? h.sourceReplySeq ?? 0
+    activeChains.push({
+      id: `relay:queued:${rootSeq}:${q.chatId}:${h.handoffId}`,
+      state: 'queued',
+      title,
+      ...(taskId === undefined ? {} : { taskId }),
+      hopCount: nodes.length - 1,
+      startedAt: chainStartAt(nodes, q.createdAt),
+      updatedAt: q.createdAt,
+      ...(summary === undefined || summary === '' ? {} : { summary }),
+      nodes,
+    })
+  }
+
+  // 3. Paused multi-hop tips: pending handoffs whose source reply itself was already part of a relay chain.
+  for (const h of input.handoffs) {
+    if (h.state !== 'pending' || h.sourceReplySeq === undefined || activeHandoffIds.has(h.handoffId)) continue
+    const sourceReply = replyBySeq.get(h.sourceReplySeq)
+    if (sourceReply === undefined || sourceReply.handoff === undefined) continue
+    const prefixReplies = walkBackReplies(sourceReply)
+    const nodes = buildNodesFromReplies(prefixReplies)
+    if (nodes.length < 2) continue
+    consumedSourceReplySeqs.add(sourceReply.seq)
+    activeHandoffIds.add(h.handoffId)
+    const targetMember = resolveMember(h.targetChatId, h.targetName)
+    nodes.push({
+      step: nodes.length + 1,
+      chatId: h.targetChatId,
+      ...(targetMember.botId === undefined ? {} : { botId: targetMember.botId }),
+      name: targetMember.name,
+      state: 'awaiting-approval',
+      jumpSeq: sourceReply.seq,
+      at: h.updatedAt,
+      handoffId: h.handoffId,
+    })
+    const summaryRaw = h.summary ?? h.intent
+    const summary = summaryRaw !== undefined ? clipRelayText(summaryRaw, 90) : undefined
+    const { title, taskId } = deriveTitle(prefixReplies, nodes, h.taskId, summary)
+    const rootSeq = prefixReplies[0]?.seq ?? sourceReply.seq
+    activeChains.push({
+      id: `relay:pending:${rootSeq}:${h.targetChatId}:${h.handoffId}`,
+      state: 'awaiting-approval',
+      title,
+      ...(taskId === undefined ? {} : { taskId }),
+      hopCount: nodes.length - 1,
+      startedAt: chainStartAt(nodes, h.updatedAt),
+      updatedAt: h.updatedAt,
+      ...(summary === undefined || summary === '' ? {} : { summary }),
+      nodes,
+    })
+  }
+
+  // 4. Recently completed leaf chains (retained for `completedTtlMs`, default 5 minutes).
+  const completedChains: GroupRelayChain[] = []
+  if (completedTtlMs > 0) {
+    for (let i = input.entries.length - 1; i >= 0; i -= 1) {
+      const entry = input.entries[i]!
+      if (entry.kind !== 'reply' || entry.handoff === undefined || entry.stopReason !== 'completed') continue
+      if (now - entry.at > completedTtlMs) continue
+      if (consumedSourceReplySeqs.has(entry.seq)) continue
+      const replies = walkBackReplies(entry)
+      const nodes = buildNodesFromReplies(replies)
+      if (nodes.length < 2) continue
+      const h = entry.handoff.handoffId ? handoffById.get(entry.handoff.handoffId) : undefined
+      const summaryRaw = h?.summary ?? h?.intent
+      const summary = summaryRaw !== undefined ? clipRelayText(summaryRaw, 90) : undefined
+      const { title, taskId } = deriveTitle(replies, nodes, entry.handoff.taskId ?? h?.taskId, summary)
+      const rootSeq = replies[0]?.seq ?? entry.seq
+      completedChains.push({
+        id: `relay:done:${rootSeq}:${entry.chatId}:${entry.seq}`,
+        state: 'completed',
+        title,
+        ...(taskId === undefined ? {} : { taskId }),
+        hopCount: nodes.length - 1,
+        startedAt: chainStartAt(nodes, entry.at),
+        updatedAt: entry.at,
+        completedAt: entry.at,
+        ...(summary === undefined || summary === '' ? {} : { summary }),
+        nodes,
+      })
+      if (completedChains.length >= RELAY_MAX_COMPLETED_CHAINS) break
+    }
+  }
+
+  const stateRank = (s: GroupRelayChainState): number => (
+    s === 'running' ? 0 : s === 'queued' ? 1 : s === 'awaiting-approval' ? 2 : 3
+  )
+  const combined = [...activeChains, ...completedChains]
+  combined.sort((a, b) => {
+    const rankDiff = stateRank(a.state) - stateRank(b.state)
+    if (rankDiff !== 0) return rankDiff
+    return b.updatedAt - a.updatedAt
+  })
+  return combined.slice(0, RELAY_MAX_TOTAL_CHAINS)
+}
+
+/** Tier-2 persistent attention notice projected for a group (D116 Block C / D174 / D210 — never steals focus or pops a modal). */
 export interface GroupAttentionNotice {
   readonly id: string
   readonly kind: 'member-error' | 'member-aborted' | 'out-of-turn-cap' | 'handoff-ignored' | 'auto-handoff' | 'auto-handoff-failed'
