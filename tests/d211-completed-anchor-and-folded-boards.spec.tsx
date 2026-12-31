@@ -1147,7 +1147,9 @@ describe('D211 · Bottom-Right Completed Anchor (click -> Direct Chat) & Default
 
     const anchorView = render(
       <RunningBotAnchor
-        items={[{ chatId: 'r1', name: '运行甲', groupId: 'g1', groupName: '研发群', startedAt: 1000, lastActivityAt: 2000 }]}
+        items={Array.from({ length: 11 }, (_, i) => ({
+          chatId: `r${i}`, name: `运行${i}`, groupId: 'g1', groupName: '研发群', startedAt: 1000 + i, lastActivityAt: 2000 + i,
+        }))}
         completedItems={[{ chatId: 'c1', name: '完成乙', groupId: 'g1', groupName: '研发群', completedSeq: 5, completedAt: 3000 }]}
         currentGroupId="g1"
         now={4000}
@@ -1168,9 +1170,25 @@ describe('D211 · Bottom-Right Completed Anchor (click -> Direct Chat) & Default
     expect(popover.style.maxHeight).toContain('100vh')
     expect(popover.style.maxHeight).not.toBe('360px')
 
+    // D211 UI round-2 audit: zero inline background/color clobbering stylesheet :hover / [data-active="true"] rules!
+    const runningRow = anchorView.container.querySelector<HTMLButtonElement>('[data-running-anchor-row]')!
+    expect(runningRow.className).toContain('acp-running-anchor-row')
+    expect(runningRow.style.background).toBe('')
+    expect(runningRow.style.backgroundColor).toBe('')
+
+    const moreBtn = anchorView.container.querySelector<HTMLButtonElement>('[data-running-anchor-more]')!
+    expect(moreBtn.className).toContain('acp-running-anchor-more')
+    expect(moreBtn.style.background).toBe('')
+    expect(moreBtn.style.color).toBe('')
+
     const dismissAll = anchorView.container.querySelector<HTMLButtonElement>('[data-completed-anchor-dismiss-all]')!
     expect(dismissAll.className).toContain('acp-completed-anchor-dismiss-all')
+    expect(dismissAll.style.background).toBe('')
+    expect(dismissAll.style.color).toBe('')
+
     const dismissOne = anchorView.container.querySelector<HTMLButtonElement>('[data-completed-anchor-dismiss="c1"]')!
     expect(dismissOne.className).toContain('acp-completed-anchor-dismiss')
+    expect(dismissOne.style.background).toBe('')
+    expect(dismissOne.style.color).toBe('')
   })
 })

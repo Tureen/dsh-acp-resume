@@ -2711,6 +2711,6 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
 - **D211 UI验收官一轮真机验收收口（2026-12-31，2.7.0）**：
   - **独立「群约定」与已删除任务折叠条消除左侧 33px 空白空洞**：`SharedDomainPanel.tsx` 两处 `<DisclosureRow>` 移除 `icon={null}`，改为懒加载 `IconChevronDownOutlineRegular` 且设 `previewChevron={false}`，收起态明确呈现下拉箭头、展开态切换为上拉箭头。
   - **右下角双态弹层浮层阴影与防腰斩高度**：`RunningBotAnchor.tsx` 为胶囊补 `var(--dsw-elevation-panel)`、为弹层补 `var(--dsw-elevation-prominent, var(--dsw-elevation-panel))`（仍保持零 `backdropFilter` 模糊），并将 `maxHeight` 由固定 `360px` 放宽至 `min(480px, calc(100vh - 180px))` 避免双态腰斩「已完成」首行；同步更新 `d142` Med B 断言。
-  - **单行 `✓` 与「全部已读」交互反馈**：`panel-chrome.tsx` 新增 `.acp-completed-anchor-dismiss` 与 `.acp-completed-anchor-dismiss-all` `:hover`/`:focus-visible` 规则，清晰区分单行标已读与整行进直聊。
+  - **单行 `✓` 与「全部已读」交互反馈（二轮 CSS 优先级收口）**：`panel-chrome.tsx` 将 `.acp-running-anchor-row`、`.acp-running-anchor-more`、`.acp-completed-anchor-dismiss`、`.acp-completed-anchor-dismiss-all` 4 类控件的默认 `background: transparent` / `color` 统一收归基础 CSS class，并移除 `RunningBotAnchor.tsx` 对应 4 处内联 `background`/`color`，消除内联样式压死 `:hover` 与 `[data-active="true"]` 规则。
   - **回归收紧**：`d211` Test ⑧ 改为切换已消未读的 `chat-a` 锁死 `M11_M1_same_tab_sync` 变异，并新增 Test ⑬ 覆盖上述 3 项 UI 验收修复（`d211` 共 13 例）。
 
