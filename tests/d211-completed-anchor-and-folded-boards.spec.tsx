@@ -804,15 +804,16 @@ describe('D211 · Bottom-Right Completed Anchor (click -> Direct Chat) & Default
       expect(container.querySelector('[data-group-unread-dot="grp-1"]')).toBeNull()
     })
 
-    // Trigger subsequent member state change (chat-b goes busy then idle) -> GroupRoomView MUST NOT resurrect left-rail green dot!
+    // Trigger subsequent member state change on the DISMISSED member (chat-a goes busy -> idle) so GroupRoomView's
+    // unreadMemberChatIds.size transitions 1 -> 0 -> 1 if its memberSeenStore were stale (kills M11_M1_same_tab_sync!).
     currentChats = [
-      currentChats[0]!,
-      { ...currentChats[1]!, inFlight: { message: 'busy', startedAt: 5000, groupId: 'grp-1' } },
+      { ...currentChats[0]!, inFlight: { message: 'busy', startedAt: 5000, groupId: 'grp-1' } },
+      currentChats[1]!,
     ]
     rerender(renderView())
     currentChats = [
-      currentChats[0]!,
-      { ...currentChats[1]!, inFlight: undefined, lastActive: 6000 },
+      { ...currentChats[0]!, inFlight: undefined, lastActive: 6000 },
+      currentChats[1]!,
     ]
     rerender(renderView())
     await act(async () => { await Promise.resolve() })
@@ -1122,5 +1123,54 @@ describe('D211 · Bottom-Right Completed Anchor (click -> Direct Chat) & Default
       expect(container.querySelector('[data-group-room="grp-2"]')).not.toBeNull()
       expect(container.querySelector('[data-room-focus-bot="chat-b"]')).not.toBeNull()
     })
+  })
+
+  it('⑬ D211 UI audit fixes: groupRules DisclosureRow renders explicit leading icon, popover uses elevation + min(480px, calc(100vh - 180px)), and dismiss buttons expose hover/focus classes', () => {
+    const snap: GroupDomainSnapshot = {
+      status: 'ready',
+      tasksRevision: 1,
+      tasks: [],
+      deletedTasks: [],
+      boards: [],
+      handoffs: [],
+      attentionNotices: [],
+      relayChains: [],
+      fetchedAt: 1_800_000_000_000,
+    }
+    const domain: GroupDomainSourceFace = { subscribe: () => () => {}, getSnapshot: () => snap, refresh: async () => {} }
+    const rulesView = render(
+      <SharedDomainPanel domain={domain} wide groupRules="约定一：先测再提\n约定二：不碰主干" t={tZh} />,
+    )
+    const rulesToggle = rulesView.container.querySelector('[data-shared-domain-group-rules] [data-disclosure-toggle]')!
+    // Explicit SVG chevron icon present in collapsed state (zero empty icon={null} hole)
+    expect(rulesToggle.querySelector('svg')).not.toBeNull()
+
+    const anchorView = render(
+      <RunningBotAnchor
+        items={[{ chatId: 'r1', name: '运行甲', groupId: 'g1', groupName: '研发群', startedAt: 1000, lastActivityAt: 2000 }]}
+        completedItems={[{ chatId: 'c1', name: '完成乙', groupId: 'g1', groupName: '研发群', completedSeq: 5, completedAt: 3000 }]}
+        currentGroupId="g1"
+        now={4000}
+        onSelect={() => {}}
+        onSelectCompleted={() => {}}
+        onDismissCompleted={() => {}}
+        onDismissAllCompleted={() => {}}
+        t={tZh}
+      />,
+    )
+    const trigger = anchorView.container.querySelector<HTMLButtonElement>('[data-running-anchor-trigger]')!
+    expect(trigger.style.boxShadow).toBe('var(--dsw-elevation-panel)')
+    fireEvent.click(trigger)
+
+    const popover = anchorView.container.querySelector<HTMLElement>('[data-running-anchor-popover]')!
+    expect(popover.style.boxShadow).toBe('var(--dsw-elevation-prominent, var(--dsw-elevation-panel))')
+    expect(popover.style.maxHeight).toContain('480px')
+    expect(popover.style.maxHeight).toContain('100vh')
+    expect(popover.style.maxHeight).not.toBe('360px')
+
+    const dismissAll = anchorView.container.querySelector<HTMLButtonElement>('[data-completed-anchor-dismiss-all]')!
+    expect(dismissAll.className).toContain('acp-completed-anchor-dismiss-all')
+    const dismissOne = anchorView.container.querySelector<HTMLButtonElement>('[data-completed-anchor-dismiss="c1"]')!
+    expect(dismissOne.className).toContain('acp-completed-anchor-dismiss')
   })
 })

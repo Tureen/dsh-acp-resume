@@ -402,6 +402,7 @@ export const RunningBotAnchor = memo(function RunningBotAnchor({
               {onDismissAllCompleted !== undefined ? (
                 <button
                   type="button"
+                  className="acp-completed-anchor-dismiss-all"
                   style={styles.dismissAllBtn}
                   data-completed-anchor-dismiss-all=""
                   onClick={() => { onDismissAllCompleted() }}
@@ -524,6 +525,7 @@ export const RunningBotAnchor = memo(function RunningBotAnchor({
                       {onDismissAllCompleted !== undefined ? (
                         <button
                           type="button"
+                          className="acp-completed-anchor-dismiss-all"
                           style={styles.dismissAllBtn}
                           data-completed-anchor-dismiss-all=""
                           onClick={() => { onDismissAllCompleted() }}
@@ -593,6 +595,7 @@ export const RunningBotAnchor = memo(function RunningBotAnchor({
                             {onDismissCompleted !== undefined ? (
                               <button
                                 type="button"
+                                className="acp-completed-anchor-dismiss"
                                 style={styles.dismissBtn}
                                 aria-label={t('completedAnchorDismissAria', { name: item.name })}
                                 title={t('completedAnchorDismissAria', { name: item.name })}
@@ -689,6 +692,7 @@ const styles = {
     border: '0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))',
     borderRadius: 100,
     background: 'var(--dsw-alias-bg-layer-1)',
+    boxShadow: 'var(--dsw-elevation-panel)',
     color: 'var(--dsw-alias-label-primary)',
     fontSize: FONT_SIZE_SMALL,
     fontWeight: 500,
@@ -728,12 +732,13 @@ const styles = {
     bottom: 'calc(100% + 8px)',
     width: 300,
     maxWidth: 'min(300px, calc(100vw - 40px))',
-    maxHeight: 360,
+    maxHeight: 'min(480px, calc(100vh - 180px))',
     display: 'flex',
     flexDirection: 'column',
     borderRadius: 12,
     border: '0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))',
     background: 'var(--dsw-alias-bg-layer-1)',
+    boxShadow: 'var(--dsw-elevation-prominent, var(--dsw-elevation-panel))',
     overflow: 'hidden',
     outline: 'none',
     zIndex: 20,

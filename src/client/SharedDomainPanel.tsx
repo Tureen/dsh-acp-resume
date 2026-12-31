@@ -59,6 +59,7 @@ import {
   FONT_SIZE_SECONDARY,
   FONT_SIZE_SMALL,
   GHOST_LINK_STYLE,
+  IconChevronDownOutlineRegular,
   IconEllipsisOutlineRegular,
   IconSparkleRegular,
   META_DOT_INLINE_STYLE,
@@ -87,12 +88,13 @@ function formatBackendUnavailableDetail(detail: string | undefined, t: PanelTran
 }
 
 // Lesson 14: build official icon nodes lazily inside render, never at module top level.
-let cachedIcons: { readonly sparkle: ReactNode; readonly more: ReactNode } | undefined
-function domainIcons(): { readonly sparkle: ReactNode; readonly more: ReactNode } {
+let cachedIcons: { readonly sparkle: ReactNode; readonly more: ReactNode; readonly chevronDown: ReactNode } | undefined
+function domainIcons(): { readonly sparkle: ReactNode; readonly more: ReactNode; readonly chevronDown: ReactNode } {
   if (cachedIcons === undefined) {
     cachedIcons = {
       sparkle: <IconSparkleRegular size={13} />,
       more: <IconEllipsisOutlineRegular size={13} />,
+      chevronDown: <IconChevronDownOutlineRegular size={13} />,
     }
   }
   return cachedIcons
@@ -3963,7 +3965,8 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
               {snap.deletedTasks.length > 0 ? (
                 <div style={styles.subFoldWrap} data-shared-domain-deleted-fold="">
                   <DisclosureRow
-                    icon={null}
+                    icon={icons.chevronDown}
+                    previewChevron={false}
                     title={t('sharedDomainTasksDeletedFold', { count: snap.deletedTasks.length })}
                     titleClassName={DISCLOSURE_TITLE_CLASS}
                     open={deletedOpen}
@@ -4009,7 +4012,8 @@ export const SharedDomainPanel = memo(function SharedDomainPanel({
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, minWidth: 0 }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <DisclosureRow
-                      icon={null}
+                      icon={icons.chevronDown}
+                      previewChevron={false}
                       title={t('sharedDomainGroupRulesHeading', { count: ruleCount })}
                       titleClassName={DISCLOSURE_TITLE_CLASS}
                       open={groupRulesOpen}

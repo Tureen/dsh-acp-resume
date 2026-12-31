@@ -2708,4 +2708,9 @@ D91 核查时记下:本机 `codex-cli 0.170.0` 的 `generate-ts` 中这个请求
   - **M3（接力节点 16px 巨字 + 14px 灰环 + 永久样式 lint）**：清零 `src/client/**` 全部 22 处 `font: 'inherit'` 简写改为 `fontFamily: 'inherit'`（并补显式继承字号/行高），在 `scripts/check-client-style.mjs` 新增 `no-font-shorthand-inherit` 永久门禁；`SharedDomainPanel` 接力区改用紧凑 6px 静态语义圆点 `RelayStatusDot`。
   - **L1（`groupEqual` 拆分断言）**：`d211` 拆分单改 `latestCompletedReplySeq` 与单改 `latestCompletedReplyAt` 两步校验，并补齐 M1/M2/M3/终点过滤/运行中直进直聊共 5 例专项回归（`d211` 共 12 例，`check-client-style` 共 4 例）。
   - **右下角「运行中」点击同步直进直聊（用户追加）**：`MainMonitor.handleSelectRunningAnchor` 改为直接进入目标 Bot 专注直聊（`{ kind: 'group', groupId, focusChatId: item.chatId }`，独立 Bot 进直聊），与「已完成」交互完全统一，悬停文案同步更新。
+- **D211 UI验收官一轮真机验收收口（2026-12-31，2.7.0）**：
+  - **独立「群约定」与已删除任务折叠条消除左侧 33px 空白空洞**：`SharedDomainPanel.tsx` 两处 `<DisclosureRow>` 移除 `icon={null}`，改为懒加载 `IconChevronDownOutlineRegular` 且设 `previewChevron={false}`，收起态明确呈现下拉箭头、展开态切换为上拉箭头。
+  - **右下角双态弹层浮层阴影与防腰斩高度**：`RunningBotAnchor.tsx` 为胶囊补 `var(--dsw-elevation-panel)`、为弹层补 `var(--dsw-elevation-prominent, var(--dsw-elevation-panel))`（仍保持零 `backdropFilter` 模糊），并将 `maxHeight` 由固定 `360px` 放宽至 `min(480px, calc(100vh - 180px))` 避免双态腰斩「已完成」首行；同步更新 `d142` Med B 断言。
+  - **单行 `✓` 与「全部已读」交互反馈**：`panel-chrome.tsx` 新增 `.acp-completed-anchor-dismiss` 与 `.acp-completed-anchor-dismiss-all` `:hover`/`:focus-visible` 规则，清晰区分单行标已读与整行进直聊。
+  - **回归收紧**：`d211` Test ⑧ 改为切换已消未读的 `chat-a` 锁死 `M11_M1_same_tab_sync` 变异，并新增 Test ⑬ 覆盖上述 3 项 UI 验收修复（`d211` 共 13 例）。
 

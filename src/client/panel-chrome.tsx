@@ -582,6 +582,12 @@ const MARKDOWN_COMPACT_CSS = `
 .acp-running-anchor-bead-tail { background: radial-gradient(closest-side, currentColor 0%, transparent 100%); }
 .acp-running-anchor-row:hover, .acp-running-anchor-row[data-active="true"] { background: var(--dsw-alias-interactive-bg-hover); }
 .acp-running-anchor-more:hover, .acp-running-anchor-more[data-active="true"] { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.acp-completed-anchor-dismiss { transition: background 120ms ease, color 120ms ease; }
+.acp-completed-anchor-dismiss:hover, .acp-completed-anchor-dismiss:focus-visible { background: var(--dsw-alias-interactive-bg-active, var(--dsw-alias-interactive-bg-hover)); color: var(--dsw-alias-label-primary); outline: none; }
+.acp-completed-anchor-dismiss:focus-visible { box-shadow: inset 0 0 0 1.5px var(--dsw-alias-state-business-primary); }
+.acp-completed-anchor-dismiss-all { transition: background 120ms ease, color 120ms ease; }
+.acp-completed-anchor-dismiss-all:hover, .acp-completed-anchor-dismiss-all:focus-visible { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); outline: none; }
+.acp-completed-anchor-dismiss-all:focus-visible { box-shadow: inset 0 0 0 1.5px var(--dsw-alias-state-business-primary); }
 @media (prefers-reduced-motion: reduce) { .acp-kanban-settled, .acp-turn-locate-flash, .acp-live-breath, .acp-running-anchor-count-pop { animation: none !important; } .acp-running-anchor-track[data-active] { display: none; } }
 [data-detail-offscreen] svg[data-state="ongoing"] > g, [data-detail-offscreen] svg[data-state="ongoing"] > g > circle, [data-detail-offscreen] [data-shimmer] > [inert] > span, [data-detail-offscreen] [data-shimmer] > [inert] > span > span { animation-play-state: paused !important; }
 [data-detail-offscreen] .acp-live-breath { animation: none !important; }
